@@ -2,7 +2,6 @@ cmake_minimum_required(VERSION 3.5)
 project(odin_ros_driver)
 
 # This package targets ROS2 (Humble) only.
-add_definitions(-DROS2)
 message(STATUS "Building for ROS2 (Humble)")
 
 # Platform detection
@@ -206,14 +205,12 @@ set(COMMON_LIBS
     )
 
     add_library(cloud_reprojector_ros2 src/cloud_reprojector.cpp)
-    target_compile_definitions(cloud_reprojector_ros2 PRIVATE ROS2)
     target_link_libraries(cloud_reprojector_ros2
         ${OpenCV_LIBS}
         ${PCL_LIBRARIES}
     )
 
     add_executable(cloud_reprojection_ros2_node src/cloud_reprojection_ros.cpp)
-    target_compile_definitions(cloud_reprojection_ros2_node PRIVATE ROS2)
     target_link_libraries(cloud_reprojection_ros2_node
         cloud_reprojector_ros2
         ${OpenCV_LIBS}
@@ -231,7 +228,6 @@ set(COMMON_LIBS
     )
 
     add_executable(image_overlay_node src/image_overlay_node.cpp)
-    target_compile_definitions(image_overlay_node PRIVATE ROS2)
     target_link_libraries(image_overlay_node
         ${OpenCV_LIBS}
     )
