@@ -93,14 +93,9 @@ build_workspace() {
         return 1
     fi
     
-    # Create temporary package.xml
-    if [ -f "${PKG_DIR}/package_ros2.xml" ]; then
-        echo "Creating temporary package.xml (using package_ros2.xml)"
-        cp "${PKG_DIR}/package_ros2.xml" "${PKG_DIR}/package.xml"
-        TEMP_PACKAGE=true
-    elif [ -f "${PKG_DIR}/package.xml" ]; then
-         echo "Using existing package.xml"
-        TEMP_PACKAGE=false
+    # Verify package.xml exists (ROS2-only package)
+    if [ -f "${PKG_DIR}/package.xml" ]; then
+        echo "Using package.xml"
     else
         echo -e "${RED}Could not find package.xml in package directory${NC}"
         return 1
