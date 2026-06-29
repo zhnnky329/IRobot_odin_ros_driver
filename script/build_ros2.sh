@@ -108,19 +108,15 @@ build_workspace() {
         return 1
     fi
     echo "  Package name: ${PACKAGE_NAME}"
-    
-    # Set build system variable
-    export BUILD_SYSTEM=ROS2
-    
+
     # Switch to workspace root and build
     cd "${WORKSPACE_ROOT}" || return 1
-    
+
     # Build with correct package name
     colcon build \
         --packages-select "${PACKAGE_NAME}" \
         --parallel-workers $(nproc) \
         --cmake-args \
-            -DBUILD_SYSTEM=ROS2 \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     
     BUILD_RESULT=$?
