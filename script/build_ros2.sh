@@ -93,14 +93,9 @@ build_workspace() {
         return 1
     fi
     
-    # Create temporary package.xml
-    if [ -f "${PKG_DIR}/package_ros2.xml" ]; then
-        echo "Creating temporary package.xml (using package_ros2.xml)"
-        cp "${PKG_DIR}/package_ros2.xml" "${PKG_DIR}/package.xml"
-        TEMP_PACKAGE=true
-    elif [ -f "${PKG_DIR}/package.xml" ]; then
-         echo "Using existing package.xml"
-        TEMP_PACKAGE=false
+    # Verify package.xml exists (ROS2-only package)
+    if [ -f "${PKG_DIR}/package.xml" ]; then
+        echo "Using package.xml"
     else
         echo -e "${RED}Could not find package.xml in package directory${NC}"
         return 1
@@ -113,19 +108,15 @@ build_workspace() {
         return 1
     fi
     echo "  Package name: ${PACKAGE_NAME}"
-    
-    # Set build system variable
-    export BUILD_SYSTEM=ROS2
-    
+
     # Switch to workspace root and build
     cd "${WORKSPACE_ROOT}" || return 1
-    
+
     # Build with correct package name
     colcon build \
         --packages-select "${PACKAGE_NAME}" \
         --parallel-workers $(nproc) \
         --cmake-args \
-            -DBUILD_SYSTEM=ROS2 \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     
     BUILD_RESULT=$?

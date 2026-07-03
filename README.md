@@ -1,42 +1,38 @@
-# Odin_ROS_Driver Readme
+# Odin_ROS_Driver 使用说明
 
-ROS driver suite for Odin sensor modules (Manifold Tech Ltd.) 
+Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
-Odin1 wiki: https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
+Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ## Odin_ROS_Driver
 
-Compatibility:
+兼容性：
 
-● ROS 1(LTS Release: Noetic recommended)
+● ROS 2（LTS：推荐 Humble）
 
-● ROS 2(LTS Release: Humble recommended)
+## 重要声明
 
-## Important Notice:
+本驱动包为点云 SLAM 等应用提供核心能力，并面向特定使用场景。该软件仅供具备二次开发能力的技术人员使用。最终用户需要根据自身场景进行针对性的优化与定制开发，以满足实际部署环境中的运行需求。
 
-This driver package provides core functionality for point cloud SLAM applications and targets specific use cases. It is intended exclusively for technical professionals conducting secondary development. End users must perform scenario-specific optimization and custom development to align with operational requirements in practical deployment environments.
+## 1. 版本
 
-## 1. Version
+当前版本：v0.11.0
 
-Current version: v0.11.0
+所需设备固件版本：v0.11.11
 
-Required device firmware version: v0.11.11
+## 2. 环境准备
 
-## 2. Preparation
+### 2.1 操作系统要求
 
-### 2.1 OS Requirement
+● Ubuntu 22.04（ROS2 Humble）；
 
-● Ubuntu 20.04 for ROS Noetic and ROS2 Foxy;
+● Ubuntu 18.04：当前不支持；
 
-● Ubuntu 22.04 for ROS2 Humble;
+● Ubuntu 24.04：非官方支持，可能需要额外修改。
 
-● Ubuntu 18.04 is currently not supported;
+### 2.2 依赖项
 
-● Ubuntu 24.04 is not officially supported but may work with some modifications.
-
-### 2.2 Dependencies
-
-● Opencv >= 4.2.0(recommand 4.5.5/4.8.0. Make sure only one version of opencv is installed)
+● OpenCV >= 4.2.0（推荐 4.5.5/4.8.0；请确保系统中只安装并使用一套 OpenCV）
 
 ● yaml-cpp
 
@@ -46,9 +42,9 @@ Required device firmware version: v0.11.11
 
 ● Eigen3
 
-### 2.3 Dependencies Install
+### 2.3 依赖安装
 
-#### 2.3.1 System
+#### 2.3.1 基础工具
 ```shell
 sudo apt update
 sudo apt-get install build-essential cmake git libgtk2.0-dev pkg-config libavcodec-dev libavformat-dev libswscale-dev
@@ -66,216 +62,183 @@ sudo apt update
 sudo apt install -y libusb-1.0-0-dev
 ```
 
-#### 2.3.4 opencv
+#### 2.3.4 OpenCV
 ```shell
 sudo apt update
 sudo apt-get install libopencv-dev
 ```
 
-#### 2.3.4 ROS install
+#### 2.3.5 ROS 安装
 
-For ROS Noetic installation, please refer to:
-[ROS Noetic installation instructions](https://wiki.ros.org/noetic/Installation)
+ROS2 Humble 的安装请参考：
+[ROS Humble 安装文档](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debians.html)
 
-For ROS2 Foxy installation, please refer to:
-[ROS Foxy installation instructions](https://docs.ros.org/en/foxy/Installation/Ubuntu-Install-Debians.html)
+## 3. 编译与运行
 
-For ROS2 Humble installation, please refer to:
-[ROS Humble installation instructions](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debians.html)
-
-## 3. Preparation
-
-### 3.1 Create Udev rules 
+### 3.1 配置 Udev 规则
 ```shell
 sudo vim /etc/udev/rules.d/99-odin-usb.rules
 ```
-Add the following content to the 99-odin-usb.rules file
+在 99-odin-usb.rules 中加入如下内容：
 ```shell
 SUBSYSTEM=="usb", ATTR{idVendor}=="2207", ATTR{idProduct}=="0019", MODE="0666", GROUP="plugdev"
 ```
-Reload rules and reinsert devices
+重新加载规则并重新插入设备：
 ```shell
 sudo udevadm control --reload
 sudo udevadm trigger
 ```
-### 3.2 OS Requirement
+
+### 3.2 获取源码
 ```shell
-git clone https://github.com/manifoldsdk/odin_ros_driver.git catkin_ws/src/odin_ros_driver
+git clone https://github.com/manifoldsdk/odin_ros_driver.git ros2_ws/src/odin_ros_driver
 ```
-Note:
-Please clone the source code into the "[ros_workspace]/src/" folder, otherwise compilation errors will occur.
+注意：
+请将源码克隆到“[ros2_workspace]/src/”目录下，否则可能出现编译错误。
 
-### 3.3 make
+### 3.3 编译
 
-#### 3.3.1 ROS1 (Noetic for example):
-
-```shell
-source /opt/ros/noetic/setup.bash
-./script/build_ros.sh
-```
-
-#### 3.3.2 ROS2 (Foxy for example):
+#### ROS2（以 Humble 为例）
 
 ```shell
-source /opt/ros/foxy/setup.bash
+source /opt/ros/humble/setup.bash
 ./script/build_ros2.sh
 ```
 
-### 3.4 run:
+### 3.4 运行
 
-#### 3.4.1 ROS1 (Noetic for example):
-
-```shell
-source [ros_workspace]/devel/setup.bash
-roslaunch odin_ros_driver [launch file]
-```
-● odin_ros_driver: package name;
-
-● launch file: launch file;
-
-● ros_workspace: User's ROS environment workspace;
-```shell
-roslaunch odin_ros_driver odin1_ros1.launch
-```
-#### 3.4.2 ROS2 (Foxy for example):
+#### ROS2（以 Humble 为例）
 
 ```shell
 source [ros2_workspace]/install/setup.bash
 ros2 launch odin_ros_driver [launch file]
 ```
-● odin_ros_driver: package name;
+● odin_ros_driver：包名；
 
-● launch file: launch file;
+● launch file：launch 文件名；
 
-● ros2_workspace: User's ROS2 environment workspace;
+● ros2_workspace：用户的 ROS2 工作区路径；
 
-ROS2 Demo Launch Instructions:
+ROS2 示例启动命令：
 ```shell
 ros2 launch odin_ros_driver odin1_ros2.launch.py
 ```
 
-### 3.5 Operation Mode:
+### 3.5 工作模式
 
-The operation mode can be configured via the `custom_map_mode` parameter in config/control_command.yaml.
+工作模式可通过 config/control_command.yaml 中的 `custom_map_mode` 参数配置。
 
-#### Odometry mode
+#### 里程计模式（Odometry）
 
-Set `custom_map_mode = 0` to enable odometry mode. In this mode, the map frame and odom frame share the same pose.
+设置 `custom_map_mode = 0` 启用里程计模式。在该模式下，map 坐标系与 odom 坐标系保持同一位姿。
 
-If the odom data is found to drift, the script command "./set_param.sh algo_reset 1" can be used to dynamically reset the algorithm.
+如果发现 odom 数据发生漂移，可在驱动源码目录执行脚本命令 "./set_param.sh algo_reset 1" 动态重置算法。
 
-#### SLAM mode
+#### SLAM 模式
 
-Set `custom_map_mode = 1` to enable slam mode. This mode provides a complete SLAM system that builds upon the Odometry Mode by adding **loop closure detection** and **map saving** capabilities.
+设置 `custom_map_mode = 1` 启用 SLAM 模式。该模式在里程计模式基础上增加**回环检测**与**地图保存**能力，从而提供完整 SLAM 系统。
 
-After launching the driver, odin1 will automatically perform mapping and cache map data. When the scene capture is complete, users need to execute `./set_param.sh save_map 1` in the driver's source directory to save all map data collected since the program started. The map will be saved to the location specified by the `mapping_result_dest_dir` and `mapping_result_file_name` parameters in config/control_command.yaml. If these parameters are not specified, default values will be used.
+启动驱动后，odin1 会自动建图并缓存地图数据。场景采集完成后，用户需要在驱动源码目录执行 `./set_param.sh save_map 1`，将程序启动以来收集到的地图数据保存到文件。地图保存路径由 config/control_command.yaml 中的 `mapping_result_dest_dir` 与 `mapping_result_file_name` 参数决定；若未指定，将使用默认路径与默认文件名。
 
-After the initial save, you can execute the command again to save a new map. Each save operation will generate a new map file. (Please allow at least 5 seconds between consecutive save operations)
+首次保存后，你可以再次执行该命令来保存新的地图；每次保存都会生成一个新地图文件。（两次保存之间建议至少间隔 5 秒）
 
-The map origin corresponds to the odom coordinate system's origin at the program's startup.
+地图原点对应程序启动时 odom 坐标系的原点。
 
-##### Relocalization mode
+##### 重定位模式（Relocalization）
 
-To enable relocalization, set `custom_map_mode = 2` and specify the absolute path to the pre-built map using the `relocalization_map_abs_path` parameter in config/control_command.yaml.
+要启用重定位，将 `custom_map_mode = 2`，并在 config/control_command.yaml 中通过 `relocalization_map_abs_path` 指定预先构建好的地图文件绝对路径。
 
-Once launched, odin1 will initiate the relocalization process based on the current viewpoint and the specified map. To ensure a high success rate, it is recommended to starting within 1 meter ±10 degrees of the original position and orientation from the SLAM trajectory.
+启动后，odin1 将基于当前视角与指定地图进行重定位。为获得更高成功率，建议在 SLAM 轨迹的原始位置与姿态附近启动：距离 1 米以内、角度 ±10° 以内。
 
-Note that relocalization performance is highly environment-dependent. In highly distinctive scenes, successful matching may occur even beyond the 1m/10° range, while other environments may require more stringent conditions. We advise testing in your target environment to determine practical tolerances.
+重定位性能高度依赖环境。在特征明显的场景中，即使超过 1m/10° 范围也可能匹配成功；而在其他场景可能需要更严格条件。建议在目标环境中实际测试，以确定可用容差。
 
-If relocalization fails initially, the system will temporarily operate in a fallback SLAM mode (map saving is disabled in this state). During this time, you can freely move odin1. It will continue relocalization attempts in the background. Once successful, the TF between map and odom frames will be published. (Tip: Gently shaking or moving the device after initialization can help improve relocalization accuracy.)
+如果初次重定位失败，系统会暂时进入回退 SLAM 模式（该状态下不可保存地图）。此期间你可以自由移动 odin1，系统会在后台持续尝试重定位。匹配成功后，会发布 map 与 odom 之间的 TF。（小提示：初始化后轻轻摇晃/移动设备有时有助于提高重定位成功率。）
 
-The following topics are published in the odom frame: `/odin1/cloud_slam, /odin1/odom, /odin1/highodom and /odin1/path`. To obtain these in the map frame, apply the TF from odom frame to map frame.
+以下话题发布在 odom 坐标系下：`/odin1/cloud_slam, /odin1/odom, /odin1/highodom and /odin1/path`。如需在 map 坐标系下使用，请应用 odom→map 的 TF。
 
-## 4. File structure and data format
-### 4.1 File structure
+## 4. 文件结构与数据格式
+### 4.1 文件结构
 ```shell
-Odin_ROS_Driver/                // ROS1/ROS2 driver package
-    3rdparty/                   // Third-party libraries
+Odin_ROS_Driver/                // ROS2 驱动包
+    3rdparty/                   // 第三方库
     src/
-        host_sdk_sample.cpp     // Example source code
-        yaml_parser.cpp         // Source code for reading yaml parameters
-        rawCloudRender.cpp      // Source code for RenderCloud
-        depth_image_ros_node.cpp //depth_image_ros_node
-        depth_image_ros2_node.cpp //depth_image_ros2_node
-        pcd2depth_ros.cpp       //Source code for pcd2depth_ros
-        pcd2depth_ros2.cpp      //Source code for pcd2depth_ros2
-        pointcloud_depth_converter.cpp //Source code for pointcloud_depth_converter
-        cloud_reprojection_ros.cpp //Source code for cloud reprojection node (ROS1/ROS2)
-        cloud_reprojector.cpp   //Core logic for cloud reprojection
+        host_sdk_sample.cpp     // 示例源码
+        yaml_parser.cpp         // 读取 yaml 参数的源码
+        rawCloudRender.cpp      // 点云渲染相关源码
+        depth_image_ros2_node.cpp // depth_image_ros2_node
+        pcd2depth_ros2.cpp      // pcd2depth_ros2 的源码
+        pointcloud_depth_converter.cpp // pointcloud_depth_converter 的源码
+        cloud_reprojection_ros.cpp // 云重投影节点源码
+        cloud_reprojector.cpp   // 云重投影核心逻辑
     lib/
-        liblydHostApi_amd.a     // Static library for AMD platform
-        liblydHostApi_arm.a     // Static library for ARM platform
+        liblydHostApi_amd.a     // AMD 平台静态库
+        liblydHostApi_arm.a     // ARM 平台静态库
     include/
-        host_sdk_sample.h       // Example header file
-        lidar_api_type.h        // API data structure header file
-        lidar_api.h             // API function declarations
-        yaml_parser.h           // Parameter file reading header file
-        rawCloudRender.h        // API about RenderCloud
-        data_logger.h           // LOG about save_data
-        depth_image_ros_node.hpp // depth_image_ros_node
+        host_sdk_sample.h       // 示例头文件
+        lidar_api_type.h        // API 数据结构定义
+        lidar_api.h             // API 函数声明
+        yaml_parser.h           // 读取参数头文件
+        rawCloudRender.h        // 点云渲染相关 API
+        data_logger.h           // 保存数据的日志相关
         depth_image_ros2_node.hpp // depth_image_ros2_node
-        pointcloud_depth_converter.hpp // pointcloud_depth_convert
-        cloud_reprojection_ros_node.hpp // cloud_reprojection_ros_node (ROS1/ROS2)
-        cloud_reprojector.hpp   // Core class for cloud reprojection
+        pointcloud_depth_converter.hpp // pointcloud_depth_converter
+        cloud_reprojection_ros_node.hpp // cloud_reprojection_ros_node
+        cloud_reprojector.hpp   // 云重投影核心类
     config/
-        control_command.yaml    // Control parameter file for driver
-        calib.yaml              // Machine calibration yaml，differ for each individual device. Retrieved from the device everytime it connects to ROS driver
-    launch_ROS1/
-        odin1_ros1.launch       // ROS1 launch file
-    launch_ROS2/
-        odin1_ros2.launch.py    // ROS2 launch file
+        control_command.yaml    // 驱动控制参数
+        calib.yaml              // 设备标定参数（每台设备不同，设备连接驱动时会从设备读取）
+    launch/
+        odin1_ros2.launch.py    // ROS2 launch 文件
     script/
-        build_ros1.sh           // Installation script for ROS1
-        build_ros2.sh           // Installation script for ROS2
-    recorddata/                 // holds recorded data that can import into MindCloud
-    log/                        // holds log files
-        Driver_{timestamp}/     // holds all log folders for each time driver started
-            Conn_{timestamp}/   // holds all log files for each odin1 device connection
-                dev_status.csv  // device status log file
-    README.md                   // Usage instructions
-    CMakeLists.txt              // CMake build file
-    License                     // License file
-```
-### 4.2 File structure
-| Launch File Name         | Description |
-|--------------------------|-------------|
-| odin1_ros1.launch        | Launch file for ROS1 - Odin1 Basic Operations Demo |
-| odin1_ros2.launch.py     | Launch file for ROS2 - Odin1 Basic Operations Demo |
-
-
-### 4.3 ROS topics
-Internal parameters of the Odin ROS driver are defined in config/control_command.yaml. Below are descriptions of the commonly used parameters:
-
-| Topic               |control_command.yaml  | Detailed Description |
-|---------------------|----------------------|----------------------|
-| odin1/imu                     | sendimu           | Imu Topic |
-| odin1/image                   | sendrgb           | RGB Camera Topic, decoded from original jpeg data from device, bgr8 format |
-| odin1/image_undistort         | sendrgbundistort  | undistorted RGB Camera Topic, processed with calib.yaml from device |
-| odin1/image/compressed        | sendrgbcompressed | RGB Camera compressed Topic, original jpeg data from device |
-| odin1/cloud_raw               | senddtof          | Raw_Cloud Topic |
-| odin1/cloud_render            | sendcloudrender   | Render_Cloud Topic, processed with raw point cloud, rgb image, and calib.yaml from device |
-| odin1/cloud_slam              | sendcloudslam     | Slam_PointCloud Topic |
-| odin1/odometry                | sendodom          | Odom Topic |
-| odin1/odometry_high           | sendodom          | high frequency Odom Topic |
-| odin1/path                    | showpath          | Odom Path Topic |
-| tf                            | sendodom          | tf tree Topic |
-| odin1/depth_img_competetion   | senddepth         | Dense depth image Topic. Demo, high computing power required. One-to-one with odin1/image_undistort. To utilize the data please directly subscribe to this topic instead of echoing it. Original value is already depth data, no need for further convert. |
-| odin1/depth_img_competetion_cloud  | senddepth         | Dense Depth_Cloud Topic. Demo, high computing power required |
-| odin1/reprojected_image       | sendreprojection  | Reprojected cloud to image Topic. Projects cloud_slam to camera image using odometry. Processed on host device. |
-
-### 4.4 Data format
-
-1. The raw point cloud (cloud_raw) has the following fields:
-```
-float32 x             // X axis, in meters
-float32 y             // Y axis, in meters
-float32 z             // Z axis, in meters
-uint8  intensity      // Reflectivity, range 0–255
-uint16 confidence     // Point confidence, actual value range from 0 to around 1300 in typical scene, higher value means more reliable. Recommanded filtering threshold is 30-35, should be adjusted accordingly.
-float32 offset_time   // Time offset relative to the base timestamp unit: s 
+        build_ros2.sh           // ROS2 安装/编译脚本
+    recorddata/                 // 录制的数据，可导入 MindCloud(TM) 后处理
+    log/                        // 日志目录
+        Driver_{timestamp}/     // 每次启动驱动生成一份日志目录
+            Conn_{timestamp}/   // 每次设备连接生成一份连接日志
+                dev_status.csv  // 设备状态日志
+    README.md                   // 使用说明
+    CMakeLists.txt              // CMake 构建文件
+    License                     // 许可证文件
 ```
 
-To work with this custom format in PCL, first define the point type:
+### 4.2 Launch 文件
+| Launch 文件名         | 说明 |
+|-----------------------|------|
+| odin1_ros2.launch.py  | ROS2 示例启动文件（Odin1 基础操作 Demo） |
+
+### 4.3 ROS 话题
+Odin ROS 驱动的内部参数定义在 config/control_command.yaml。下面是常用参数/话题说明：
+
+| Topic                           | control_command.yaml | 详细说明 |
+|--------------------------------|----------------------|----------|
+| odin1/imu                      | sendimu              | IMU 话题 |
+| odin1/image                    | sendrgb              | RGB 相机图像（由设备端原始 JPEG 解码得到，bgr8 格式） |
+| odin1/image_undistort          | sendrgbundistort     | 去畸变 RGB 图像（基于设备提供的 calib.yaml 处理） |
+| odin1/image/compressed         | sendrgbcompressed    | RGB 压缩图像（设备原始 JPEG 数据） |
+| odin1/cloud_raw                | senddtof             | 原始点云（Raw_Cloud） |
+| odin1/cloud_render             | sendcloudrender      | 渲染点云（由 raw 点云 + rgb 图像 + 设备 calib.yaml 计算得到） |
+| odin1/cloud_slam               | sendcloudslam        | SLAM 点云 |
+| odin1/odometry                 | sendodom             | 里程计（Odom） |
+| odin1/odometry_high            | sendodom             | 高频里程计 |
+| odin1/path                     | showpath             | 里程计轨迹（Path） |
+| tf                             | sendodom             | TF 树 |
+| odin1/depth_img_competetion    | senddepth            | 稠密深度图（Demo，计算资源消耗高；与 odin1/image_undistort 一一对应。请直接订阅该话题而非 echo；其值本身已是深度数据，无需再次转换） |
+| odin1/depth_img_competetion_cloud | senddepth         | 稠密深度点云（Demo，计算资源消耗高） |
+| odin1/reprojected_image        | sendreprojection     | 重投影图像（使用里程计将 cloud_slam 投影到相机图像上，主机侧处理） |
+
+### 4.4 数据格式
+
+1. 原始点云（cloud_raw）包含如下字段：
+```
+float32 x             // X 轴，单位：米
+float32 y             // Y 轴，单位：米
+float32 z             // Z 轴，单位：米
+uint8  intensity      // 反射强度，范围 0–255
+uint16 confidence     // 点置信度：典型场景下取值范围 0 到约 1300；值越大越可靠。推荐过滤阈值 30–35，需按场景调整。
+float32 offset_time   // 相对基准时间戳的偏移量，单位：秒
+```
+
+若要在 PCL 中使用该自定义格式，请先定义点类型：
 ```cpp
 /*** LS ***/
 namespace ls_ros {
@@ -299,299 +262,242 @@ POINT_CLOUD_REGISTER_POINT_STRUCT(ls_ros::Point,
       (float offset_time , offset_time)
 )
 ```
-Then, you can easily convert a ROS sensor_msgs::PointCloud2 message into a PCL point cloud:
+随后可将 ROS 的 sensor_msgs::PointCloud2 转成 PCL 点云：
 ```
 pcl::PointCloud<ls_ros::Point> ls_cloud;
 pcl::fromROSMsg(*msg, ls_cloud);
 ```
 
-2. The slam point cloud (cloud_slam) and directly rendered point cloud (cloud_render) has the following fields:
+2. SLAM 点云（cloud_slam）与直接渲染点云（cloud_render）包含如下字段：
 ```
-float32 x             // X axis, in meters
-float32 y             // Y axis, in meters
-float32 z             // Z axis, in meters
-float32 rgb           // RGB value
+float32 x             // X 轴，单位：米
+float32 y             // Y 轴，单位：米
+float32 z             // Z 轴，单位：米
+float32 rgb           // RGB 值
 ```
 
-### 4.5 Other functionalities
+### 4.5 其他功能参数说明
 
-|control_command.yaml   | Detailed Description |
-|-----------------------|----------------------|
-| use_host_ros_time     | Time synchronization mode: 0 - use odin internal system time as data timestamp (typical and recommended); 1 - use host ROS time upon receive (not recommended for most users); 2 - align odin1 time to host time via NTP-like synchronization, timestamp is the sensor data reception time on host time axis. |
-| strict_usb3.0_check   | Strict USB3.0 check, if off, allow connection even if usb connection is below usb 3.0 |
-| recorddata            | Record data in specific format that can be imported into MindCloud(TM) for post-processing. Please be aware that this will consume a lot of storage space. Testing shows 9.5G for 10mins of data. The per-frame timestamps written into the recorded files (IMU / image / point cloud / pose / rotate) follow the same alignment policy as `use_host_ros_time`, so under NTP mode (`use_host_ros_time=1` or `2`) the recorded timestamps are NTP-aligned host time instead of odin1 boot time. <br>录制文件 (IMU / 图像 / 点云 / Pose / Rotate) 中每帧的时间戳与 `use_host_ros_time` 采用相同对齐策略：在 NTP 模式 (`use_host_ros_time=1` 或 `2`) 下，录制时间戳为 NTP 对齐后的主机时间，而非 odin1 开机时间。 |
-| devstatuslog          | Device status logging, currently save device status (soc temperature, cpu usage, ram usage, dtof sensor temp .etc) and data tx & rx rate to devstatus.csv under log folder. A new file will be created every time the driver is started. |
-| showcamerapose        | Display Camera Pose and Field of View. |
-| custom_map_mode        | Operation Modes: Mode 0 - Odometry mode: The map frame and odom frame share the same pose. Mode 1 - Mapping (with loop closure) mode: This mode supports map saving. Mode 2 - Relocalization mode: Requires specifying the absolute path to the map file. After successful relocalization, it will output the TF relationship between the map and odom frames.|
-| custom_init_pos        | Initialization Position (currently unused). |
-| relocalization_map_abs_path        | Absolute Path to Map File: Used for relocalization mode. |
-| mapping_result_dest_dir and mapping_result_file_name| Path and Name for Saving Maps in Mapping Mode: If not specified, default values will be used. |
+| control_command.yaml                         | 详细说明 |
+|---------------------------------------------|----------|
+| use_host_ros_time                             | 时间同步模式：0 - 使用 odin 内部系统时间作为数据时间戳（典型且推荐）；1 - 使用主机 ROS 接收时刻作为时间戳（一般不推荐）；2 - 将 odin1 时间对齐到主机时间（类似 NTP），时间戳为主机时间轴上的“主机接收时刻”。 |
+| strict_usb3.0_check                           | 严格 USB3.0 检查：关闭时，即使连接不满足 USB3.0 也允许连接（仍强烈建议使用 USB3.0）。 |
+| recorddata                                    | 以专有格式录制数据（可导入 MindCloud(TM) 后处理）。注意：会占用大量存储空间，测试数据显示 10 分钟约 9.5G。录制文件（IMU / 图像 / 点云 / Pose / Rotate）中每帧的时间戳与 `use_host_ros_time` 采用相同对齐策略：在 NTP 模式（`use_host_ros_time=1` 或 `2`）下，录制时间戳为 NTP 对齐后的主机时间，而非 odin1 开机时间。 |
+| devstatuslog                                  | 设备状态记录：保存设备状态（SoC 温度、CPU 使用率、内存、dtof 传感器温度等）以及数据收发速率到 log 目录下的 dev_status.csv。每次启动驱动都会创建新文件。 |
+| showcamerapose                                | 显示相机位姿与视场。 |
+| custom_map_mode                               | 工作模式：0 - 里程计模式（map 与 odom 同位姿）；1 - 建图模式（含回环），支持保存地图；2 - 重定位模式，需要指定地图绝对路径；重定位成功后将输出 map 与 odom 的 TF 关系。 |
+| custom_init_pos                               | 初始化位姿（当前未使用）。 |
+| relocalization_map_abs_path                   | 地图文件绝对路径：用于重定位模式。 |
+| mapping_result_dest_dir and mapping_result_file_name | 建图模式保存地图的路径与文件名：未指定时使用默认值。 |
 
-### 4.6 Runtime AE/AWB Tuning via ROS Service / 通过 ROS Service 在线调节 AE/AWB
+### 4.6 通过 ROS Service 在线调节 AE/AWB
 
-The driver hosts four ROS services that let a side terminal tune the
-camera's auto exposure (AE) and auto white balance (AWB) at runtime,
-while the main data streams keep flowing. The same SDK call is shared
-with the driver's main control path and serialised by an internal
-mutex, so it is safe to invoke these services concurrently with normal
-operation.
+驱动启动后会注册 4 个 ROS Service，允许在不重启 driver 的前提下，从另一个终端动态调节相机的自动曝光（AE）和自动白平衡（AWB）。底层 SDK 调用与驱动主控制路径共享同一把互斥锁，因此可以与正常数据流并发调用。
 
-驱动启动后会注册 4 个 ROS Service，允许在不重启 driver 的前提下，从另一个终端动态调节
-相机的自动曝光（AE）和自动白平衡（AWB）。底层 SDK 调用与驱动主控制路径共享同一把
-互斥锁，因此可以与正常数据流并发调用。
+**Service 一览**
 
-**Service list / Service 一览**
-
-| Service name | Type / 类型 | Purpose / 用途 |
+| Service 名称 | 类型 | 用途 |
 |---|---|---|
-| `/odin1/get_ae`  | `odin_ros_driver/srv/GetAe`  | Query current AE status / 查询当前 AE 状态 |
-| `/odin1/get_awb` | `odin_ros_driver/srv/GetAwb` | Query current AWB status / 查询当前 AWB 状态 |
-| `/odin1/set_ae`  | `odin_ros_driver/srv/SetAe`  | Set AE mode and (manual) exposure / gain / 设置 AE 模式和手动曝光/增益 |
-| `/odin1/set_awb` | `odin_ros_driver/srv/SetAwb` | Set AWB mode and (manual) R/B gain / 设置 AWB 模式和手动 R/B 增益 |
+| `/odin1/get_ae`  | `odin_ros_driver/srv/GetAe`  | 查询当前 AE 状态 |
+| `/odin1/get_awb` | `odin_ros_driver/srv/GetAwb` | 查询当前 AWB 状态 |
+| `/odin1/set_ae`  | `odin_ros_driver/srv/SetAe`  | 设置 AE 模式和手动曝光/增益 |
+| `/odin1/set_awb` | `odin_ros_driver/srv/SetAwb` | 设置 AWB 模式和手动 R/B 增益 |
 
-#### 4.6.1 Request fields, ranges, physical meaning / 请求字段、范围与物理含义
+#### 4.6.1 请求字段、范围与物理含义
 
 **`SetAe.Request`**
 
-| Field | Range / 范围 | Meaning / 含义 |
+| 字段 | 范围 | 含义 |
 |---|---|---|
-| `mode` | `0` (AUTO) or / 或 `1` (MANUAL) | `0` = device runs its own AE loop, the two floats below are ignored / 设备自动调 AE，下方参数被忽略<br>`1` = device locks AE and applies the provided values / 设备锁 AE 并应用提供的值 |
-| `exposure_time` | `0.0001` ~ `0.033` s (manual only / 仅手动模式) | Sensor exposure time per frame. Longer = brighter but more motion blur / 每帧传感器曝光时间。越长越亮但运动模糊增大 |
-| `gain` | `1.0` ~ `64.0` (manual only / 仅手动模式) | Analog gain. Higher = brighter output but worse SNR / 模拟增益。越大越亮但信噪比越差 |
+| `mode` | `0`（AUTO）或 `1`（MANUAL） | `0` = 设备自动调 AE，下方参数被忽略<br>`1` = 设备锁 AE 并应用提供的值 |
+| `exposure_time` | `0.0001` ~ `0.033` s（仅手动模式） | 每帧传感器曝光时间。越长越亮但运动模糊增大 |
+| `gain` | `1.0` ~ `64.0`（仅手动模式） | 模拟增益。越大越亮但信噪比越差 |
 
 **`SetAwb.Request`**
 
-| Field | Range / 范围 | Meaning / 含义 |
+| 字段 | 范围 | 含义 |
 |---|---|---|
-| `mode`  | `0` (AUTO) or / 或 `1` (MANUAL) | `0` = device runs its own AWB loop / 设备自动 AWB<br>`1` = device locks AWB and applies provided gains / 设备锁定 AWB 并应用所给增益 |
-| `rgain` | `0.1` ~ `4.0` (manual only / 仅手动模式) | R channel gain. Higher `rgain` vs `bgain` shifts the image warm (yellow/red) / R 通道增益，相对 bgain 越大，画面越偏暖 |
-| `bgain` | `0.1` ~ `4.0` (manual only / 仅手动模式) | B channel gain. Higher `bgain` vs `rgain` shifts the image cool (blue) / B 通道增益，相对 rgain 越大，画面越偏冷 |
+| `mode`  | `0`（AUTO）或 `1`（MANUAL） | `0` = 设备自动 AWB<br>`1` = 设备锁定 AWB 并应用所给增益 |
+| `rgain` | `0.1` ~ `4.0`（仅手动模式） | R 通道增益，相对 bgain 越大，画面越偏暖 |
+| `bgain` | `0.1` ~ `4.0`（仅手动模式） | B 通道增益，相对 rgain 越大，画面越偏冷 |
 
-> Gr / Gb channels are fixed to 1.0 by the device and are not adjustable.
 > Gr / Gb 通道被设备固定为 1.0，不可调节。
 
-#### 4.6.2 Response fields / 响应字段
+#### 4.6.2 响应字段
 
-All four services return a `success` (bool) and `rc` (int32). Get
-services additionally return the queried state.
 4 个 Service 都返回 `success` (bool) 与 `rc` (int32)。Get 类还会返回查询到的状态字段。
 
 **`GetAe.Response`**
 
-| Field | Typical range / 典型范围 | Meaning / 含义 |
+| 字段 | 典型范围 | 含义 |
 |---|---|---|
-| `exposure_time` | `0.0001`~`0.033` s | Current exposure / 当前曝光时间 |
-| `gain` | `1.0`~`64.0` | Current analog gain / 当前模拟增益 |
-| `iso` | `100`~`6400` | Equivalent ISO / 等效 ISO |
-| `brightness` | `0`~`255` | Average frame brightness / 平均帧亮度 |
-| `is_converged` | `0` or `1` | `1` = AE settled / AE 已收敛 |
-| `env_lv` | `0`~`15` | Ambient luminance index, higher = brighter / 环境光强度指数，越大越亮 |
-| `fps` | `~10` / `~14.5` / `~29` | Current frame rate / 当前帧率 |
+| `exposure_time` | `0.0001`~`0.033` s | 当前曝光时间 |
+| `gain` | `1.0`~`64.0` | 当前模拟增益 |
+| `iso` | `100`~`6400` | 等效 ISO |
+| `brightness` | `0`~`255` | 平均帧亮度 |
+| `is_converged` | `0` or `1` | `1` = AE 已收敛 |
+| `env_lv` | `0`~`15` | 环境光强度指数，越大越亮 |
+| `fps` | `~10` / `~14.5` / `~29` | 当前帧率 |
 
 **`GetAwb.Response`**
 
-| Field | Typical range / 典型范围 | Meaning / 含义 |
+| 字段 | 典型范围 | 含义 |
 |---|---|---|
-| `rgain` / `bgain` | `0.1`~`4.0` | R / B channel gain / R / B 通道增益 |
-| `grgain` / `gbgain` | `1.0` (fixed / 固定) | Gr / Gb gain, device-fixed / Gr / Gb 增益，设备固定 |
-| `cct` | `2500`~`8000` K | Correlated color temperature / 相关色温 |
-| `ccri` | `-50`~`50` | Color temp deviation index, 0 = on Planckian locus / 色温偏离指数，0 表示在普朗克轨迹上 |
-| `is_converged` | `0` or `1` | `1` = AWB settled / AWB 已收敛 |
+| `rgain` / `bgain` | `0.1`~`4.0` | R / B 通道增益 |
+| `grgain` / `gbgain` | `1.0`（固定） | Gr / Gb 增益，设备固定 |
+| `cct` | `2500`~`8000` K | 相关色温 |
+| `ccri` | `-50`~`50` | 色温偏离指数，0 表示在普朗克轨迹上 |
+| `is_converged` | `0` or `1` | `1` = AWB 已收敛 |
 
-#### 4.6.3 `rc` return code / `rc` 返回码
+#### 4.6.3 `rc` 返回码
 
-| `rc` | Meaning / 含义 |
+| `rc` | 含义 |
 |---|---|
-| `0` | Success / 成功 |
-| `400` | Device payload too short / 设备载荷过短 |
-| `401` | Device opcode not supported / 设备不支持该 opcode |
-| `402` | Device parameter length wrong / 参数长度错误 |
-| `403` | **Parameter out of range** / 参数越界 — most common when manual values exceed the table above / 手动值超出上表范围时最常见 |
-| `404` | Device-side socket error / 设备端 socket 错误 |
-| `405` | Device-side `ae_control` did not respond / 设备端 `ae_control` 无应答（确认 lydapp 已运行） |
-| `255` (`0xFF`) | Unknown opcode reported by ae_control / ae_control 报未知 opcode |
-| `-1` | SDK not initialised / SDK 未初始化 |
-| `-2` ~ `-5` | USB transfer / timeout / malformed reply / USB 传输异常、超时、应答畸形 |
-| `-100` | **Driver has not opened the device yet** / driver 还未打开设备，请等设备连接成功 |
+| `0` | 成功 |
+| `400` | 设备载荷过短 |
+| `401` | 设备不支持该 opcode |
+| `402` | 参数长度错误 |
+| `403` | **参数越界** — 手动值超出上表范围时最常见 |
+| `404` | 设备端 socket 错误 |
+| `405` | 设备端 `ae_control` 无应答（确认 lydapp 已运行） |
+| `255` (`0xFF`) | ae_control 报未知 opcode |
+| `-1` | SDK 未初始化 |
+| `-2` ~ `-5` | USB 传输异常、超时、应答畸形 |
+| `-100` | **driver 还未打开设备，请等设备连接成功** |
 
-#### 4.6.4 Usage examples / 调用示例
+#### 4.6.4 调用示例
 
-ROS2 (Humble) — start the driver in one terminal, then in a side terminal:
 ROS2（Humble）—— 在一个终端启动 driver，在另一个终端：
 
 ```bash
 source install/setup.bash
 
-# Query current state / 查询当前状态
+# 查询当前状态
 ros2 service call /odin1/get_ae  odin_ros_driver/srv/GetAe
 ros2 service call /odin1/get_awb odin_ros_driver/srv/GetAwb
 
-# Set AE to AUTO / 设置 AE 为自动
+# 设置 AE 为自动
 ros2 service call /odin1/set_ae odin_ros_driver/srv/SetAe "{mode: 0}"
 
-# Set AE to MANUAL with 10 ms exposure and gain 4.0
 # 设置 AE 为手动，10 毫秒曝光，增益 4.0
 ros2 service call /odin1/set_ae odin_ros_driver/srv/SetAe \
   "{mode: 1, exposure_time: 0.010, gain: 4.0}"
 
-# Set AWB to MANUAL with rgain=1.5, bgain=2.0
 # 设置 AWB 为手动，rgain=1.5、bgain=2.0
 ros2 service call /odin1/set_awb odin_ros_driver/srv/SetAwb \
   "{mode: 1, rgain: 1.5, bgain: 2.0}"
 
-# Restore AUTO / 一键回自动
+# 一键回自动
 ros2 service call /odin1/set_ae  odin_ros_driver/srv/SetAe  "{mode: 0}"
 ros2 service call /odin1/set_awb odin_ros_driver/srv/SetAwb "{mode: 0}"
 
-# Inspect srv definition / 查看 srv 完整定义
+# 查看 srv 完整定义
 ros2 interface show odin_ros_driver/srv/SetAe
 ```
 
-ROS1 (Noetic) — start the driver, then in a side terminal:
-ROS1（Noetic）—— 启动 driver 后，新开终端：
+#### 4.6.5 不同场景推荐起步参数
 
-```bash
-source devel/setup.bash
+**AE（`exposure_time`、`gain`）**
 
-# Query / 查询
-rosservice call /odin1/get_ae
-rosservice call /odin1/get_awb
-
-# Set AE manual / 设置 AE 手动
-rosservice call /odin1/set_ae  "{mode: 1, exposure_time: 0.010, gain: 4.0}"
-
-# Set AWB manual / 设置 AWB 手动
-rosservice call /odin1/set_awb "{mode: 1, rgain: 1.5, bgain: 2.0}"
-
-# Restore AUTO (ROS1 requires all fields to be present)
-# 一键回自动（ROS1 要求填齐全部字段）
-rosservice call /odin1/set_ae  "{mode: 0, exposure_time: 0.0, gain: 0.0}"
-rosservice call /odin1/set_awb "{mode: 0, rgain: 0.0, bgain: 0.0}"
-
-# Inspect srv definition / 查看 srv 完整定义
-rossrv show odin_ros_driver/SetAe
-```
-
-#### 4.6.5 Recommended starting points by scene / 不同场景推荐起步参数
-
-**AE (`exposure_time`, `gain`)**
-
-| Scene / 场景 | `exposure_time` | `gain` |
+| 场景 | `exposure_time` | `gain` |
 |---|---|---|
-| Bright outdoor / 明亮室外 | `0.001` ~ `0.005` s | `1.0` ~ `2.0` |
-| Normal indoor / 普通室内 | `0.008` ~ `0.015` s | `2.0` ~ `8.0` |
-| Dim light / 暗光环境 | `0.020` ~ `0.030` s | `8.0` ~ `32.0` |
-| Very dark / 极暗 | `0.033` s | `32.0` ~ `64.0` |
+| 明亮室外 | `0.001` ~ `0.005` s | `1.0` ~ `2.0` |
+| 普通室内 | `0.008` ~ `0.015` s | `2.0` ~ `8.0` |
+| 暗光环境 | `0.020` ~ `0.030` s | `8.0` ~ `32.0` |
+| 极暗 | `0.033` s | `32.0` ~ `64.0` |
 
-**AWB (`rgain`, `bgain`)**
+**AWB（`rgain`、`bgain`）**
 
-| Target tone / 目标色调 | `rgain` | `bgain` |
+| 目标色调 | `rgain` | `bgain` |
 |---|---|---|
-| Warm (tungsten, sunset) / 暖（钨丝灯、夕阳） | `2.0` ~ `2.5` | `1.0` ~ `1.2` |
-| Neutral (D65 daylight) / 中性（D65 日光） | `1.5` ~ `1.7` | `1.8` ~ `2.0` |
-| Cool (cloudy, fluorescent) / 冷（阴天、荧光） | `1.2` ~ `1.4` | `2.2` ~ `2.6` |
-| Very cool / 极冷 | `1.0` | `3.0` ~ `4.0` |
+| 暖（钨丝灯、夕阳） | `2.0` ~ `2.5` | `1.0` ~ `1.2` |
+| 中性（D65 日光） | `1.5` ~ `1.7` | `1.8` ~ `2.0` |
+| 冷（阴天、荧光） | `1.2` ~ `1.4` | `2.2` ~ `2.6` |
+| 极冷 | `1.0` | `3.0` ~ `4.0` |
 
-#### 4.6.6 Caveats / 注意事项
+#### 4.6.6 注意事项
 
-- The service blocks for up to ~10 s waiting for the device to reply;
-  typical latency is tens of milliseconds.
-  Service 最长阻塞约 10 秒等设备应答；正常几十毫秒返回。
-- Manual mode is **not** persisted across driver / device restart;
-  it falls back to AUTO on each new connection.
-  手动模式**不会**跨重启保留；每次重连默认回到 AUTO。
-- `rc = -100` means the driver has not yet opened the device.
-  Wait until the driver logs `device connected` before calling.
-  返回 `rc = -100` 表示 driver 还没打开设备，等到 driver 日志显示 `device connected` 再调用。
-- The effective maximum `exposure_time` is bounded by the frame
-  period `1 / fps`. With `dtof_fps = 290` (29 Hz, period ~34 ms)
-  the upper limit 0.033 s is already at the frame boundary.
-  最大可用 `exposure_time` 受帧周期 `1/fps` 限制。在 `dtof_fps = 290`（29 Hz、周期 ~34 ms）下，上限 0.033 s 已经贴到帧边界。
+- Service 最长阻塞约 10 秒等设备应答；正常几十毫秒返回。
+- 手动模式**不会**跨重启保留；每次重连默认回到 AUTO。
+- 返回 `rc = -100` 表示 driver 还没打开设备，等到 driver 日志显示 `device connected` 再调用。
+- 最大可用 `exposure_time` 受帧周期 `1/fps` 限制。在 `dtof_fps = 290`（29 Hz、周期 ~34 ms）下，上限 0.033 s 已经贴到帧边界。
 
-## 5. FAQ
-### 5.1 Segmentation fault upon re-launching host SDK
-**Error Message**  
-No device connected after 60 seconds 
+## 5. 常见问题（FAQ）
+### 5.1 重新启动 host SDK 触发 Segmentation fault
+**报错信息**  
+No device connected after 60 seconds
 
-**Solution**  
-1. Please power on Odin module again # Disconnect and reconnect odin power
+**解决方法**  
+1. 重新给 Odin 模块上电（断电后再上电）
 
-2. Reinitialize Odin SDK # Execute SDK after device reboot
+2. 重新初始化 Odin SDK（设备重启后再次执行 SDK）
 
+### 5.2 编译时报库绑定失败
 
-### 5.2 Library binding failure during compilation
-
-**Error Message**  
+**报错信息**  
 ld: cannot find -llydHostApi or symbol lookup errors
 
-**Resolution** 
+**处理方法**
 
-1. Clean previous build artifacts
+1. 清理历史构建产物
 
-ROS1 
 ```shell
-rm -rf devel/ build/  
+rm -rf build/ install/ log/
 ```
-ROS2
-```shell
-rm -rf devel/ install/ log/ 
-```
-2. Re-run script installation
+2. 重新运行安装/编译脚本
 
-### 5.3 Docker GUI passthrough failure
+### 5.3 Docker GUI 透传失败
 
-**Error Message**  
+**报错信息**  
 Unable to open X display or No protocol specified
 
-**Resolution** 
+**处理方法**
 ```shell
-xhost + #This command enables graphical passthrough to Docker containers
+xhost + # 该命令用于启用 Docker 容器的图形界面透传
 ```
 
-### 5.4 ROS driver exit with get version failed error
+### 5.4 ROS 驱动提示 get version failed 并退出
 
-**Error Message**  
+**报错信息**
 ```shell
 <ERROR><api.cpp:lidar_get_version:672>: get device version fail.
 get version failed.
 ```
 
-**Resolution** 
+**处理方法**
 
-Device firmware version is too low, please update to latest version.
+设备固件版本过低，请升级到最新版本。
 
+### 5.5 RViz 长时间无响应
 
-### 5.5 RVIZ has not responded for a long time
-
-**Error Message**  
+**现象/报错信息**
 Rviz does not respond, and after a while the terminal prints Device disconnected, waiting for reconnection...
 
-**Resolution** 
+**处理方法**
 
-Please power on Odin module again
+请重新给 Odin 模块上电。
 
-### 5.6 Device not responding
+### 5.6 设备无响应
 
-**Error Message**  
+**报错信息**
 Missed ok response from device,probably wrong interaction procedure.
 
-**Resolution** 
+**处理方法**
 
-Please adopt the solution mentioned in 5.1
+请参考 5.1 的处理步骤。
 
-### 5.7 Device has no external calibration file 
+### 5.7 设备没有外部标定文件
 
-**Error Message**  
+**报错信息**
 ERROR：Missing camera node 'cam_0'
 
-**Resolution** 
+**处理方法**
 
-Please plug and unplug the USB again
+请重新插拔 USB。
 
-### 5.8 ROS Driver report device disconnected immediately after stream started
+### 5.8 数据流启动后立刻断连
 
-**Error Message**  
-
+**报错信息**
 ```shell
 Device ready and streams activated
 Device detaching...
@@ -599,149 +505,140 @@ Wating for device reconnection...
 Device disconnected, waiting for reconnection...
 ```
 
-**Reason**
+**原因**
 
-Mostly common on ros2 environment and connected to complex network environment, such as office wifi & ethernet. ROS2 default to broadcast, and complex network environment will cause ros2 publish to block, leading to device disconnection.
+该问题多发生在 ROS2 环境且网络环境复杂（如办公室 WiFi + 有线网并存）的场景。ROS2 默认使用广播发现，复杂网络可能导致 ROS2 发布阻塞，从而引发设备断连。
 
-**Resolution** 
+**处理方法**
 
-If cross-device communication is not required, please restrict ros2 to localhost only with:
+若不需要跨设备通信，可将 ROS2 限制为仅本机通信：
 ```shell
 export ROS_LOCALHOST_ONLY=1
 ```
 
-If cross-device communication is required, please simplify the network environment as much as possible. Mini local network with only required devices is recommended.
+若需要跨设备通信，建议尽可能简化网络环境；推荐搭建仅包含必要设备的小型局域网。
 
-### 5.9 ROS Driver died immediately after stream started
+### 5.9 数据流启动后驱动进程立刻退出
 
-**Error Message**  
-
+**报错信息**
 ```shell
 Device ready and streams activated
 [host_sdk_sample-2] process has died ......
 ```
 
-**Test**
+**测试方法**
 
-Disable odin1/image	with sendrgb = 0 in control_command.yaml and try again. If the driver now works, it is likely that the issue is related to multiple version of opencv is installed on the system.
+在 control_command.yaml 中将 sendrgb = 0（禁用 odin1/image）后再试。如果此时驱动可以正常运行，通常意味着系统中存在多套 OpenCV 版本导致问题。
 
-**Resolution** 
+**处理方法**
 
-Purge the unused version of opencv and maintain a single complete version, then rebuild the driver and try again.
+清理/卸载多余 OpenCV，确保系统中仅保留一套完整 OpenCV 后，重新编译驱动再试。
 
-### 5.10 ROS Driver printing "TF_OLD_DATA ignoring data" warning
+### 5.10 RViz 出现 "TF_OLD_DATA ignoring data" 警告
 
-**Error Message**  
-
+**报错信息**
 ```shell
 [rviz2-3] Warning: TF_OLD_DATA ignoring data from the past for frame odin1_base_link at time 20.547632 according to authority Authority undetectable
 [rviz2-3] Possible reasons are listed at http://wiki.ros.org/tf/Errors%20explained
 [rviz2-3]          at line 294 in ./src/buffer_core.cpp
 ```
 
-**Reason**
+**原因**
 
-This is a ros & rviz feature to warn user that some tf data is being ignored due to timestamp conflicts. It happens when user keeps ros driver running and power-cycles odin device, which cause odin's internal system time being reset and now data timestamps conflicts with old data recieved by rviz during last run.
+这是 ROS/tf 与 rviz 的提示机制：当时间戳冲突导致部分 TF 数据被忽略时，会输出该警告。常见场景是：保持驱动运行的情况下对设备进行断电重启，导致设备内部时间被重置，新数据时间戳与上一次运行期间 rviz 缓存的旧数据冲突。
 
-**Resolution** 
+**处理方法**
 
-There's a reset button on bottom of rviz gui. Click on this button will reset rviz's internal state and stop the warning.
+rviz 界面底部有一个 reset 按钮，点击后可重置 rviz 的内部状态并停止该警告。
 
-### 5.11 ROS Driver printing "unknown cmd code: xx" error
+### 5.11 驱动打印 "unknown cmd code: xx" 错误
 
-**Error Message**  
-
+**报错信息**
 ```shell
 <ERROR><api.cpp:cmd_data_deal:418>: unknow command code 21.
 ```
 
-**Reason**
+**原因**
 
-This is due to ros driver version mismatch with device firmware version, resulting in ros driver unable to decode new data added in newer firmware.
+驱动版本与设备固件版本不匹配，导致驱动无法解析新固件新增的数据。
 
-**Resolution** 
+**处理方法**
 
-Please make sure you are using most up-to-date ros driver and device firmware.
+请确保使用最新版本的驱动与对应的设备固件。
 
-### 5.12 USB device access error (LIBUSB_ERROR_BUSY or LIBUSB_ERROR_ACCESS)
+### 5.12 USB 设备访问错误（LIBUSB_ERROR_BUSY 或 LIBUSB_ERROR_ACCESS）
 
-**Error Message**  
+**报错信息**
 
 ```shell
 libusb: error [udev_hotplug_event] ignoring udev action bind
 LIBUSB_ERROR_BUSY
 ```
 
-or
+或
 
 ```shell
 libusb: error [_get_usbfs_fd] libusb couldn't open USB device /dev/bus/usb/xxx/xxx, errno=13
 LIBUSB_ERROR_ACCESS
 ```
 
-**Reason**
+**原因**
 
-- **LIBUSB_ERROR_BUSY**: Another process is already using the USB device. This commonly happens when multiple instances of the ROS driver are running, or another application (such as a previous crashed instance) still holds the device handle.
+- **LIBUSB_ERROR_BUSY**：已有其他进程在使用该 USB 设备。常见于同时运行了多个驱动实例，或其他程序（如之前崩溃的实例）仍持有设备句柄。
 
-- **LIBUSB_ERROR_ACCESS**: The current user does not have permission to access the USB device. This is typically caused by missing udev rules or insufficient user privileges.
+- **LIBUSB_ERROR_ACCESS**：当前用户没有访问该 USB 设备的权限。通常由缺少 udev 规则或用户权限不足导致。
 
-**Resolution** 
+**处理方法**
 
-For **LIBUSB_ERROR_BUSY**:
+对于 **LIBUSB_ERROR_BUSY**：
 
-1. Check if another instance of the driver is running:
+1. 检查是否有其他驱动实例在运行：
 ```shell
 ps aux | grep host_sdk_sample
 ```
 
-2. Kill any existing instances:
+2. 结束已存在的实例：
 ```shell
 killall host_sdk_sample
 ```
 
-3. If the issue persists, unplug and replug the USB device to reset the device state.
+3. 若问题仍存在，拔插 USB 设备以重置设备状态。
 
-For **LIBUSB_ERROR_ACCESS**:
+对于 **LIBUSB_ERROR_ACCESS**：
 
-1. Add udev rules for the device. Create a file `/etc/udev/rules.d/99-odin.rules` with the following content:
+1. 为设备添加 udev 规则。创建文件 `/etc/udev/rules.d/99-odin.rules`，内容如下：
 ```shell
 SUBSYSTEM=="usb", ATTR{idVendor}=="2207", ATTR{idProduct}=="0019", MODE="0666", GROUP="plugdev"
 ```
 
-2. Reload udev rules:
+2. 重新加载 udev 规则：
 ```shell
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
 
-3. Alternatively, run the driver with sudo (not recommended for production):
+3. 或者用 sudo 运行驱动（不建议用于生产环境）：
 ```shell
 sudo -E ros2 launch odin_ros_driver odin_ros_driver.launch.py
 ```
 
-4. Make sure your user is in the `plugdev` group:
+4. 确保你的用户在 `plugdev` 组中：
 ```shell
 sudo usermod -aG plugdev $USER
 ```
-Then log out and log back in for the group change to take effect.
+然后注销并重新登录，使组变更生效。
 
-### 5.13 ros2 bag drops high-frequency topics (IMU / odometry_highfreq) / ros2 bag 录制丢失高频话题（IMU / odometry_highfreq）
+### 5.13 ros2 bag 录制丢失高频话题（IMU / odometry_highfreq）
 
-**Symptom / 现象**
-
-When recording with `ros2 bag record`, low-frequency topics (cloud, image, odometry, wiwc) are intact, but `/odin1/imu` (400 Hz) and `/odin1/odometry_highfreq` (400 Hz) show missing samples — analysis scripts report inter-message intervals that are 2× or more of the expected period, while no drop is reported on the SDK side or by an online subscriber such as `ros2 topic hz`.
+**现象**
 
 使用 `ros2 bag record` 录制时，低频话题（cloud、image、odometry、wiwc）完整无丢，但 `/odin1/imu`（400 Hz）和 `/odin1/odometry_highfreq`（400 Hz）会出现丢帧——分析脚本上看到消息间隔达到正常周期的 2 倍以上，而 SDK 侧不报丢，独立的 `ros2 topic hz` 订阅者也看不到丢。
 
-**Reason / 原因**
-
-The driver publishes `/odin1/imu` and `/odin1/odometry_highfreq` with `RELIABLE` QoS. By default `ros2 bag record` subscribes with `history = keep_last`, `depth = 10`, which only buffers ~25 ms of samples at 400 Hz. Whenever the recorder is briefly delayed (disk flush, mcap/sqlite chunk write, scheduler jitter), its subscription queue overflows and DDS silently drops the oldest samples on the **subscriber side**. The SDK and publisher are unaffected, which is why no drop appears in the driver logs or in `ros2 topic hz`.
+**原因**
 
 驱动以 `RELIABLE` QoS 发布 `/odin1/imu` 与 `/odin1/odometry_highfreq`。`ros2 bag record` 默认订阅使用 `history = keep_last`、`depth = 10`，在 400 Hz 下只能缓冲约 25 ms。一旦录制端有短暂阻塞（落盘 flush、mcap/sqlite chunk 写入、调度抖动），订阅队列就会溢出，DDS 在**订阅端**静默丢掉最旧的样本。SDK 与 publisher 不受影响，因此驱动日志和 `ros2 topic hz` 都看不到丢。
 
-**Resolution / 解决方案**
-
-Use the provided QoS override file `script/rosbag2_qos.yaml` to raise the subscriber-side queue depth on the recorder for the two high-rate topics:
+**解决方案**
 
 使用本仓库提供的 QoS 配置 `script/rosbag2_qos.yaml`，把高频话题的录制订阅 depth 拉大：
 
@@ -758,7 +655,7 @@ Use the provided QoS override file `script/rosbag2_qos.yaml` to raise the subscr
   depth: 4000
 ```
 
-Apply it when recording / 录制时通过 `--qos-profile-overrides-path` 应用：
+录制时通过 `--qos-profile-overrides-path` 应用：
 
 ```shell
 ros2 bag record -a \
@@ -766,7 +663,7 @@ ros2 bag record -a \
     -o my_bag
 ```
 
-Or only the high-rate topics / 也可以只录制高频话题：
+也可以只录制高频话题：
 
 ```shell
 ros2 bag record \
@@ -775,47 +672,38 @@ ros2 bag record \
     /odin1/imu /odin1/odometry_highfreq /odin1/odometry /odin1/wiwc /odin1/cloud_raw
 ```
 
-**Optional further tuning / 可选的进一步优化**
+**可选的进一步优化**
 
-If drops still occur after applying the override (typically on slower disks), try the following in addition / 套用上述 override 后仍有丢包时（通常发生在慢盘上），可叠加以下措施：
+套用上述 override 后仍有丢包时（通常发生在慢盘上），可叠加以下措施：
 
 ```shell
-# Use mcap backend with a larger internal cache (faster than sqlite3).
 # 使用 mcap 后端 + 更大的内部缓存（比 sqlite3 快）。
 ros2 bag record -s mcap --max-cache-size 1073741824 \
     --qos-profile-overrides-path src/odin_ros_driver/script/rosbag2_qos.yaml \
     -o my_bag \
     /odin1/imu /odin1/odometry_highfreq ...
 
-# Enlarge kernel UDP socket buffers (the most common hidden bottleneck for
-# 400 Hz RELIABLE traffic, default is only 208 KB).
 # 放大内核 UDP socket buffer（400 Hz RELIABLE 流量最常见的隐藏瓶颈，默认仅 208 KB）。
 sudo sysctl -w net.core.rmem_max=33554432
 sudo sysctl -w net.core.wmem_max=33554432
 ```
 
-**Does ROS1 have the same problem? / ROS1 是否存在同样的问题？**
+## 6. 联系方式
 
-No. ROS1 uses TCP-based publish/subscribe with a single `queue_size` parameter on each side, and has no QoS profile mismatch between publisher and subscriber. The ROS1 publisher path in this driver already sizes the IMU and `odometry_highfreq` publishers to `queue_size = 4000` (`include/host_sdk_sample.h`, see `initialize_publishers` ROS1 branch), and `rosbag record` uses TCP transport which is reliable by construction. As a result this specific drop pattern does not occur under ROS1; no additional configuration is required.
+如需支持，请联系：support@manifoldtech.cn
 
-不存在。ROS1 使用基于 TCP 的发布/订阅，发布端与订阅端各自只有一个 `queue_size` 参数，不存在 ROS2 那种 QoS profile 不匹配的问题。本驱动 ROS1 路径已经把 IMU 与 `odometry_highfreq` 的发布队列设置为 `queue_size = 4000`（见 `include/host_sdk_sample.h` 中 `initialize_publishers` 的 ROS1 分支），并且 `rosbag record` 使用 TCP 传输本身即可靠传递。因此在 ROS1 下不会出现该丢帧现象，也不需要额外配置。
+为便于诊断问题，请向 FAE 提供以下信息：
 
-## 6.  Contact Information​​
-
-You can contact our support through support@manifoldtech.cn
-
-To help diagnose the issue, please provide the following details to our FAE engineer:
-
-1. Current firmware version​​ 
+1. 当前固件版本
 ```shell
 [device_version_capture]: ros_driver_version: [Version Number]
 ```
-2. Photos of power adapter and converter cable​​ in use.
+2. 当前使用的电源适配器与转换线照片
 
-3. Does the issue happen occasionally or consistently?
+3. 问题是偶发还是必现
 
-4. Provide images of the problem scenario.
+4. 问题场景的图片
 
-5. Did the troubleshooting methods in ​​Section V​​ resolve the issue?
+5. 是否已尝试第 5 节（FAQ）中的排查方法，结果如何
 
-6. Expected timeline for issue resolution.
+6. 期望的问题解决时间窗口
