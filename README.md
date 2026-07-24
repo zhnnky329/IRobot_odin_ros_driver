@@ -18,9 +18,9 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ## 1. 版本
 
-当前版本：v0.11.0
+当前版本：v0.13.0
 
-所需设备固件版本：v0.12.0
+所需设备固件版本：v0.13.0
 
 ## 2. 环境准备
 
