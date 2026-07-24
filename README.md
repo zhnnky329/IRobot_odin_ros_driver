@@ -1,6 +1,6 @@
 # Odin_ROS_Driver 使用说明
 
-本仓库为XDU IRobot战队为适配战队使用，对官方odin驱动进行去ros1处理后的版本，非官方原版驱动。
+本仓库为XDU IRobot战队为适配战队哨兵机器人导航使用，对官方odin驱动进行去ros1处理后的版本，非官方原版驱动。
 
 Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
