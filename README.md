@@ -1,5 +1,7 @@
 # Odin_ROS_Driver 使用说明
 
+本仓库为XDU IRobot战队为适配战队使用，对官方odin驱动进行去ros1处理后的版本，非官方原版驱动。
+
 Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
 Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
@@ -18,7 +20,7 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 当前版本：v0.11.0
 
-所需设备固件版本：v0.11.11
+所需设备固件版本：v0.12.0
 
 ## 2. 环境准备
 
