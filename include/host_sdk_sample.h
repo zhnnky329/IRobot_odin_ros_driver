@@ -1158,7 +1158,7 @@ void publishRgb(capture_Image_List_t *stream) {
                     break;
                 case OdometryType::TRANSFORM:
                     {
-                    // SDK当前给出 odom -> map 的 tf 变换，需要求逆得到 Nav2 使用的 map -> odom
+                    // SDK当前给出 odom -> map 的 tf 变换，求逆得到 Nav2 使用的 map -> odom
                     Eigen::Quaterniond q_odom_map(
                         msg.pose.pose.orientation.w,
                         msg.pose.pose.orientation.x,
