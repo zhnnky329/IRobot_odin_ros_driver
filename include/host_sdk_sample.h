@@ -1158,18 +1158,38 @@ void publishRgb(capture_Image_List_t *stream) {
                     break;
                 case OdometryType::TRANSFORM:
                     {
+                    // SDK当前给出 odom -> map 的 tf 变换，需要求逆得到 Nav2 使用的 map -> odom
+                    Eigen::Quaterniond q_odom_map(
+                        msg.pose.pose.orientation.w,
+                        msg.pose.pose.orientation.x,
+                        msg.pose.pose.orientation.y,
+                        msg.pose.pose.orientation.z);
+                    q_odom_map.normalize();
+
+                    const Eigen::Quaterniond q_map_odom = q_odom_map.conjugate();
+
+                    const Eigen::Vector3d t_odom_map(
+                        msg.pose.pose.position.x,
+                        msg.pose.pose.position.y,
+                        msg.pose.pose.position.z);
+
+                    const Eigen::Vector3d t_map_odom = -(q_map_odom * t_odom_map);
+
                     geometry_msgs::msg::TransformStamped transformStamped;
                     transformStamped.header.stamp = msg.header.stamp;
-                    transformStamped.header.frame_id = "odom";
-                    transformStamped.child_frame_id = "map";
-                    transformStamped.transform.translation.x = msg.pose.pose.position.x;
-                    transformStamped.transform.translation.y = msg.pose.pose.position.y;
-                    transformStamped.transform.translation.z = msg.pose.pose.position.z;
-                    transformStamped.transform.rotation.x = msg.pose.pose.orientation.x;
-                    transformStamped.transform.rotation.y = msg.pose.pose.orientation.y;
-                    transformStamped.transform.rotation.z = msg.pose.pose.orientation.z;
-                    transformStamped.transform.rotation.w = msg.pose.pose.orientation.w;
-                    tf_broadcaster->sendTransform(transformStamped);
+                    transformStamped.header.frame_id = "map";
+                    transformStamped.child_frame_id = "odom";
+
+                    transformStamped.transform.translation.x = t_map_odom.x();
+                    transformStamped.transform.translation.y = t_map_odom.y();
+                    transformStamped.transform.translation.z = t_map_odom.z();
+                    
+                    transformStamped.transform.rotation.w = q_map_odom.w();
+                    transformStamped.transform.rotation.x = q_map_odom.x();
+                    transformStamped.transform.rotation.y = q_map_odom.y();
+                    transformStamped.transform.rotation.z = q_map_odom.z();
+
+                    tf_broadcaster -> sendTransform(transformStamped);
                     }
                     break;
             }

@@ -1,6 +1,8 @@
 # Odin_ROS_Driver 使用说明
 
-本仓库为XDU IRobot战队为适配战队哨兵机器人导航使用，对官方odin驱动进行去ros1处理后的版本，非官方原版驱动。
+本仓库为XDU IRobot战队为适配战队哨兵机器人导航使用版本，非官方原版驱动，主要对官方odin驱动进行去ros1处理并将tf变换修改为直接发布完整的map -> odom -> odin1_base_link。
+
+
 
 Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
@@ -156,7 +158,7 @@ ros2 launch odin_ros_driver odin1_ros2.launch.py
 
 如果初次重定位失败，系统会暂时进入回退 SLAM 模式（该状态下不可保存地图）。此期间你可以自由移动 odin1，系统会在后台持续尝试重定位。匹配成功后，会发布 map 与 odom 之间的 TF。（小提示：初始化后轻轻摇晃/移动设备有时有助于提高重定位成功率。）
 
-以下话题发布在 odom 坐标系下：`/odin1/cloud_slam, /odin1/odom, /odin1/highodom and /odin1/path`。如需在 map 坐标系下使用，请应用 odom→map 的 TF。
+以下话题发布在 odom 坐标系下：`/odin1/cloud_slam, /odin1/odom, /odin1/highodom and /odin1/path`。如需在 map 坐标系下使用，请应用 map->odom 的 TF。
 
 ## 4. 文件结构与数据格式
 ### 4.1 文件结构
