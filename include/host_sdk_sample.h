@@ -186,6 +186,8 @@ class RosNodeControlInterface {
         virtual int getDtofSubframeODR() const = 0;
         virtual void setSendOdomBaseLinkTF(bool send_odom_baselink_tf) = 0;
         virtual bool sendOdomBaseLinkTF() const = 0;
+        virtual void setTfExtraPublishRate(int rate_hz) = 0;
+        virtual int getTfExtraPublishRate() const = 0;
         virtual void setCloudRawConfidenceThreshold(int threshold) = 0;
         virtual int cloudRawConfidenceThreshold() const = 0;
     };
@@ -242,7 +244,7 @@ public:
             sensor_msgs::msg::Imu imu_msg;
         
             imu_msg.header.stamp = make_aligned_stamp(stream->stamp, node_);
-        imu_msg.header.frame_id = "imu_link";
+        imu_msg.header.frame_id = "imu";
 
         imu_msg.linear_acceleration.y = -1 * stream->accel_x;
         imu_msg.linear_acceleration.x = stream->accel_y;
@@ -463,7 +465,7 @@ void process_pair(const ImageConstPtr &rgb_msg, const PointCloud2ConstPtr &pcd_m
          
         // Create and publish RGB point cloud
         PointCloud2Msg output_msg;
-        output_msg.header.frame_id = "odin1_base_link";
+        output_msg.header.frame_id = "lidar";
         output_msg.header.stamp = rgb_msg->header.stamp; // Use original image timestamp
         output_msg.height = 1;
         output_msg.width = valid_point_num;
@@ -514,7 +516,7 @@ void publishIntensityCloud(capture_Image_List_t* stream, int idx)
         auto msg = std::make_shared<sensor_msgs::msg::PointCloud2>();
 
     // Set message header
-    msg->header.frame_id = "odin1_base_link";
+    msg->header.frame_id = "lidar";
         msg->header.stamp = make_aligned_stamp(cloud.timestamp, node_);
 
     msg->height = cloud.height;
@@ -995,6 +997,37 @@ void publishRgb(capture_Image_List_t *stream) {
         }
         
         wiwc_publisher_->publish(msg);
+
+        // Cache WIWC extrinsics for TF publication.
+        {
+            // T_IL from WIWC: IMU/body to LiDAR
+            Eigen::Matrix4d T_IL = Eigen::Matrix4d::Identity();
+            for (int i = 0; i < 16; i++){
+                T_IL(i / 4, i % 4) = msg.twist.covariance[i];
+            }
+            T_IL(3, 0) = 0.0;
+            T_IL(3, 1) = 0.0;
+            T_IL(3, 2) = 0.0;
+            T_IL(3, 3) = 1.0;
+
+            // T_CL from WIWC: camera to LiDAR.
+            Eigen::Matrix4d T_CL = Eigen::Matrix4d::Identity();
+            for (int i = 0; i < 16; i++){
+                T_CL(i / 4, i % 4) = msg.pose.covariance[i];
+            }
+            T_CL(3, 0) = 0.0;
+            T_CL(3, 1) = 0.0;
+            T_CL(3, 2) = 0.0;
+            T_CL(3, 3) = 1.0;
+
+            // This is the transform published as imu -> lidar.
+            const Eigen::Matrix4d T_imu_lidar = T_IL.inverse();
+
+            std::lock_guard<std::mutex> lock(extrinsics_mutex_);
+            cached_T_imu_lidar_ = T_imu_lidar;
+            cached_T_CL_ = T_CL;
+            has_cached_extrinsics_ = true;
+        }
     }
 
     void publishOdometry(capture_Image_List_t* stream, OdometryType odom_type, bool show_path, bool show_camerapose) {
@@ -1002,7 +1035,7 @@ void publishRgb(capture_Image_List_t *stream) {
             auto msg = nav_msgs::msg::Odometry();
         
             msg.header.frame_id = "odom";
-            msg.child_frame_id = "odin1_base_link";
+            msg.child_frame_id = "imu";
 
             //RCLCPP_INFO(rclcpp::get_logger("device_cb"), "odom %ld",odom_data->timestamp_ns);
 
@@ -1085,7 +1118,7 @@ void publishRgb(capture_Image_List_t *stream) {
                         geometry_msgs::msg::TransformStamped transformStamped;
                         transformStamped.header.stamp = msg.header.stamp;
                         transformStamped.header.frame_id = "odom";
-                        transformStamped.child_frame_id = "odin1_base_link";
+                        transformStamped.child_frame_id = "imu";
                         transformStamped.transform.translation.x = msg.pose.pose.position.x;
                         transformStamped.transform.translation.y = msg.pose.pose.position.y;
                         transformStamped.transform.translation.z = msg.pose.pose.position.z;
@@ -1093,7 +1126,117 @@ void publishRgb(capture_Image_List_t *stream) {
                         transformStamped.transform.rotation.y = msg.pose.pose.orientation.y;
                         transformStamped.transform.rotation.z = msg.pose.pose.orientation.z;
                         transformStamped.transform.rotation.w = msg.pose.pose.orientation.w;
-                        tf_broadcaster->sendTransform(transformStamped);
+                        // Cache the latest odom -> imu transform for optional timestamp supplementation.
+                        {
+                            std::lock_guard<std::mutex> lock(tf_cache_mutex_);
+                            cached_tf_.msg = transformStamped;
+                            cached_tf_.cache_time = std::chrono::steady_clock::now();
+                            cached_tf_.orig_stamp_sec = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9;
+                            has_cached_tf_ = true;
+                        }
+                        if (getRosNodeControl()->getTfExtraPublishRate() > 0) {
+                            const double base_sec =
+                                msg.header.stamp.sec +
+                                msg.header.stamp.nanosec * 1e-9;
+
+                            for (int i = 0; i <= 10; ++i) {
+                                const double stamp = base_sec + i * 0.020;
+                                auto tf_copy = transformStamped;
+                                tf_copy.header.stamp.sec =
+                                    static_cast<int32_t>(stamp);
+                                tf_copy.header.stamp.nanosec =
+                                    static_cast<uint32_t>(
+                                        (stamp - static_cast<int32_t>(stamp)) *
+                                        1e9);
+                                tf_broadcaster->sendTransform(tf_copy);
+                            }
+                        } else {
+                            tf_broadcaster->sendTransform(transformStamped);
+                        }
+
+                        // Publish imu -> lidar and odom -> camera_0 using the latest extrinsics received from WIWC.
+                        std::lock_guard<std::mutex> lock(extrinsics_mutex_);
+
+                        if (has_cached_extrinsics_) {
+                            // imu -> lidar
+                            Eigen::Quaterniond q_imu_lidar(
+                                cached_T_imu_lidar_.block<3, 3>(0, 0));
+                            q_imu_lidar.normalize();
+
+                            geometry_msgs::msg::TransformStamped tf_imu_lidar;
+                            tf_imu_lidar.header.stamp = msg.header.stamp;
+                            tf_imu_lidar.header.frame_id = "imu";
+                            tf_imu_lidar.child_frame_id = "lidar";
+                            tf_imu_lidar.transform.translation.x = cached_T_imu_lidar_(0, 3);
+                            tf_imu_lidar.transform.translation.y = cached_T_imu_lidar_(1, 3);
+                            tf_imu_lidar.transform.translation.z = cached_T_imu_lidar_(2, 3);
+                            tf_imu_lidar.transform.rotation.x = q_imu_lidar.x();
+                            tf_imu_lidar.transform.rotation.y = q_imu_lidar.y();
+                            tf_imu_lidar.transform.rotation.z = q_imu_lidar.z();
+                            tf_imu_lidar.transform.rotation.w = q_imu_lidar.w();
+
+                            // Build odom -> imu from current odometry.
+                            Eigen::Matrix4d T_odom_imu = Eigen::Matrix4d::Identity();
+
+                            Eigen::Quaterniond q_odom_imu(
+                                msg.pose.pose.orientation.w,
+                                msg.pose.pose.orientation.x,
+                                msg.pose.pose.orientation.y,
+                                msg.pose.pose.orientation.z);
+                            q_odom_imu.normalize();
+
+                            T_odom_imu.block<3, 3>(0, 0) = q_odom_imu.toRotationMatrix();
+                            T_odom_imu(0, 3) = msg.pose.pose.position.x;
+                            T_odom_imu(1, 3) = msg.pose.pose.position.y;
+                            T_odom_imu(2, 3) = msg.pose.pose.position.z;
+
+                            // Follow the official v0.13.1 composition.
+                            const Eigen::Matrix4d T_odom_camera =
+                                T_odom_imu * cached_T_imu_lidar_ * cached_T_CL_;
+                            Eigen::Quaterniond q_odom_camera(T_odom_camera.block<3, 3>(0, 0));
+                            q_odom_camera.normalize();
+
+                            geometry_msgs::msg::TransformStamped tf_odom_camera;
+                            tf_odom_camera.header.stamp = msg.header.stamp;
+                            tf_odom_camera.header.frame_id = "odom";
+                            tf_odom_camera.child_frame_id = "camera_0";
+                            tf_odom_camera.transform.translation.x = T_odom_camera(0, 3);
+                            tf_odom_camera.transform.translation.y = T_odom_camera(1, 3);
+                            tf_odom_camera.transform.translation.z = T_odom_camera(2, 3);
+                            tf_odom_camera.transform.rotation.x = q_odom_camera.x();
+                            tf_odom_camera.transform.rotation.y = q_odom_camera.y();
+                            tf_odom_camera.transform.rotation.z = q_odom_camera.z();
+                            tf_odom_camera.transform.rotation.w = q_odom_camera.w();
+
+                            if (getRosNodeControl()->getTfExtraPublishRate() > 0) {
+                                const double base_sec =
+                                    msg.header.stamp.sec +
+                                    msg.header.stamp.nanosec * 1e-9;
+
+                                for (int i = 0; i <= 10; ++i) {
+                                    const double stamp =
+                                        base_sec + i * 0.020;
+                                    const int32_t sec =
+                                        static_cast<int32_t>(stamp);
+                                    const uint32_t nanosec =
+                                        static_cast<uint32_t>(
+                                            (stamp - sec) * 1e9);
+
+                                    auto lidar_copy = tf_imu_lidar;
+                                    lidar_copy.header.stamp.sec = sec;
+                                    lidar_copy.header.stamp.nanosec = nanosec;
+                                    tf_broadcaster->sendTransform(lidar_copy);
+
+                                    auto camera_copy = tf_odom_camera;
+                                    camera_copy.header.stamp.sec = sec;
+                                    camera_copy.header.stamp.nanosec = nanosec;
+                                    tf_broadcaster->sendTransform(camera_copy);
+                                }
+                            } else {
+                                tf_broadcaster->sendTransform(tf_imu_lidar);
+                                tf_broadcaster->sendTransform(tf_odom_camera);
+                            }
+                        }
                     }
                     odom_publisher_->publish(msg);
 
@@ -1193,6 +1336,96 @@ void publishRgb(capture_Image_List_t *stream) {
                     }
                     break;
             }
+    }
+
+    void startTfExtraPublishTimer() {
+        const int rate_hz = getRosNodeControl()->getTfExtraPublishRate();
+        if (rate_hz <= 0) {
+            return;
+        }
+
+        const int period_ms =
+            (rate_hz >= 1000) ? 1 : (1000 / rate_hz);
+        tf_thread_running_.store(true);
+        tf_thread_ = std::thread([this, period_ms]() {
+            while (tf_thread_running_.load()) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(period_ms));
+                if (!tf_thread_running_.load()) {
+                    break;
+                }
+                if (!getRosNodeControl()->sendOdomBaseLinkTF()) {
+                    continue;
+                }
+
+                geometry_msgs::msg::TransformStamped tf_odom_imu;
+                int32_t stamp_sec = 0;
+                uint32_t stamp_nanosec = 0;
+                {
+                    std::lock_guard<std::mutex> lock(tf_cache_mutex_);
+                    if (!has_cached_tf_) {
+                        continue;
+                    }
+
+                    const auto now = std::chrono::steady_clock::now();
+                    const double elapsed =
+                        std::chrono::duration<double>(
+                            now - cached_tf_.cache_time).count();
+                    double new_stamp =
+                        cached_tf_.orig_stamp_sec + elapsed;
+
+                    if (new_stamp <= cached_tf_.last_published_sec) {
+                        new_stamp =
+                            cached_tf_.last_published_sec + 0.001;
+                    }
+                    cached_tf_.last_published_sec = new_stamp;
+
+                    stamp_sec = static_cast<int32_t>(new_stamp);
+                    stamp_nanosec = static_cast<uint32_t>(
+                        (new_stamp - stamp_sec) * 1e9);
+                    tf_odom_imu = cached_tf_.msg;
+                    tf_odom_imu.header.stamp.sec = stamp_sec;
+                    tf_odom_imu.header.stamp.nanosec = stamp_nanosec;
+                }
+
+                tf_broadcaster->sendTransform(tf_odom_imu);
+
+                {
+                    std::lock_guard<std::mutex> lock(extrinsics_mutex_);
+                    if (!has_cached_extrinsics_) {
+                        continue;
+                    }
+
+                    Eigen::Quaterniond q_imu_lidar(
+                        cached_T_imu_lidar_.block<3, 3>(0, 0));
+                    q_imu_lidar.normalize();
+
+                    geometry_msgs::msg::TransformStamped tf_imu_lidar;
+                    tf_imu_lidar.header.stamp.sec = stamp_sec;
+                    tf_imu_lidar.header.stamp.nanosec = stamp_nanosec;
+                    tf_imu_lidar.header.frame_id = "imu";
+                    tf_imu_lidar.child_frame_id = "lidar";
+                    tf_imu_lidar.transform.translation.x =
+                        cached_T_imu_lidar_(0, 3);
+                    tf_imu_lidar.transform.translation.y =
+                        cached_T_imu_lidar_(1, 3);
+                    tf_imu_lidar.transform.translation.z =
+                        cached_T_imu_lidar_(2, 3);
+                    tf_imu_lidar.transform.rotation.x = q_imu_lidar.x();
+                    tf_imu_lidar.transform.rotation.y = q_imu_lidar.y();
+                    tf_imu_lidar.transform.rotation.z = q_imu_lidar.z();
+                    tf_imu_lidar.transform.rotation.w = q_imu_lidar.w();
+                    tf_broadcaster->sendTransform(tf_imu_lidar);
+                }
+            }
+        });
+    }
+
+    void stopTfExtraPublishTimer() {
+        tf_thread_running_.store(false);
+        if (tf_thread_.joinable()) {
+            tf_thread_.join();
+        }
     }
 
     void initialize_data_logger(std::string data_dir = "") {
@@ -1418,6 +1651,27 @@ private:
         rclcpp::Publisher<ros::Odometry>::SharedPtr wiwc_publisher_;
         camera_pose_visualization cameraposevisual_;
         std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster;
+
+        // Extrinsics received from WIWC.
+        std::mutex extrinsics_mutex_;
+        Eigen::Matrix4d cached_T_imu_lidar_ = Eigen::Matrix4d::Identity();
+        Eigen::Matrix4d cached_T_CL_ = Eigen::Matrix4d::Identity();
+        bool has_cached_extrinsics_ = false;
+
+        // Latest odom -> imu transform used by the extra publish thread.
+        struct CachedTf{
+            geometry_msgs::msg::TransformStamped msg;
+            std::chrono::steady_clock::time_point cache_time;
+            double orig_stamp_sec{0.0};
+            double last_published_sec{0.0};
+        };
+
+        std::mutex tf_cache_mutex_;
+        CachedTf cached_tf_;
+        bool has_cached_tf_ = false;
+
+        std::thread tf_thread_;
+        std::atomic<bool> tf_thread_running_{false};
 };
 
 class CommandLineControl {

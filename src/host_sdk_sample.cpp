@@ -14,6 +14,7 @@ limitations under the License.
 #include "host_sdk_sample.h"
 #include "yaml_parser.h"
 #include "rawCloudRender.h"
+#include "odin_calib_path.h"
 #include <filesystem> 
 #include <thread>
 #include <string>
@@ -49,7 +50,7 @@ limitations under the License.
     #include "odin_ros_driver/srv/get_awb.hpp"
     #include "odin_ros_driver/srv/set_ae.hpp"
     #include "odin_ros_driver/srv/set_awb.hpp"
-#define ros_driver_version "0.13.0"
+#define ros_driver_version "0.13.1"
 #define required_firmware_version_major 0
 #define required_firmware_version_minor 13
 #define required_firmware_version_patch 0
@@ -117,6 +118,7 @@ int g_sendimu = 1;
 int g_senddtof = 1;
 int g_sendodom = 1;
 int g_send_odom_baselink_tf = 0;
+int g_tf_extra_publish_rate = 0;
 
 // SDK IMU smooth sending configuration
 int g_enable_imu_smooth = 0;
@@ -223,11 +225,20 @@ class RosNodeControlImpl : public RosNodeControlInterface {
         int cloudRawConfidenceThreshold() const {
             return cloud_raw_confidence_threshold;
         }
+
+        void setTfExtraPublishRate(int rate_hz) override {
+            tf_extra_publish_rate = rate_hz;
+        }
+
+        int getTfExtraPublishRate() const override {
+            return tf_extra_publish_rate;
+        }
     private:
         int dtof_subframe_interval_time = 0;
         bool pub_use_host_ros_time = false;
         bool pub_odom_baselink_tf = false;
         int cloud_raw_confidence_threshold = 35;
+        int tf_extra_publish_rate = 0;
     };
     
 static RosNodeControlImpl g_rosNodeControlImpl;
@@ -292,6 +303,11 @@ static void signal_handler(int signum) {
             RCLCPP_INFO(rclcpp::get_logger("signal_handler"), "Received signal %d, shutting down...", signum);
 
         g_shutdown_requested = true;
+
+        // Stop TF extra publish thread
+        if (g_ros_object) {
+            g_ros_object->stopTfExtraPublishTimer();
+        }
 
         // Stop IMU dedicated thread
         stop_imu_thread();
@@ -689,7 +705,6 @@ std::string get_package_source_directory() {
     
     return path.string();
 }
-
 
 std::string get_package_path(const std::string& package_name) {
         return ament_index_cpp::get_package_share_directory(package_name);
@@ -1125,8 +1140,11 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
 	    } else {
 		config_dir = ament_index_cpp::get_package_share_directory(package_name) + "/config";
 	    }
-   		 std::cout << "config_dir"<< config_dir <<std::endl;
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Calibration files will be saved to: %s", config_dir.c_str());
+        RCLCPP_INFO(
+            rclcpp::get_logger("device_cb"),
+            "========== [CALIB] SAVE DIR (primary): %s | BACKUP DIR: %s ==========",
+            odin_ros_driver::GetOdinRuntimeDir().c_str(),
+            config_dir.c_str());
 
         std::filesystem::path per_con_log_root_dir;
         {
@@ -1254,20 +1272,58 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             }
         }
         
-        std::string calib_config = config_dir + "/calib.yaml";
+        // Primary calib storage: writable runtime dir (~/.ros/odin_ros_driver by default),
+        // independent of the source/install tree so it works for both ROS1 and ROS2.
+        std::string calib_runtime_dir = odin_ros_driver::GetOdinRuntimeDir();
+        std::error_code ec_mkdir;
+        std::filesystem::create_directories(calib_runtime_dir, ec_mkdir);
+
+        std::string calib_config = calib_runtime_dir + "/calib.yaml";
         calib_file_ = calib_config;
-        if (get_calib_file) {
-            if (lidar_get_calib_file(odinDevice, config_dir.c_str())) {
-                    RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to get calibration file");
+        // Also fetch when the calib file is missing at the target path, so a resume
+        // (STREAM_STOPPED) on a fresh runtime dir still produces calib.yaml.
+        bool need_calib_file = get_calib_file || !std::filesystem::exists(calib_config);
+        if (need_calib_file) {
+            if (lidar_get_calib_file(odinDevice, calib_runtime_dir.c_str())) {
+                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to get calibration file");
                 lidar_close_device(odinDevice);
                 lidar_destory_device(odinDevice);
                 odinDevice = nullptr;
                 return;
             }
-            
-                RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Successfully retrieved calibration files");
+
+            // Print the primary save path
+            RCLCPP_INFO(
+                rclcpp::get_logger("device_cb"),
+                "========== [CALIB] SAVED -> %s ==========",
+                calib_config.c_str());
+            RCLCPP_INFO(
+                rclcpp::get_logger("device_cb"),
+                "Successfully retrieved calibration files");
         } else {
-                RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Skipping calibration retrieval for current device state");
+            RCLCPP_INFO(
+                rclcpp::get_logger("device_cb"),
+                "Skipping calibration retrieval for current device state");
+        }
+
+        // Always mirror the primary calib to the package config dir as a backup,
+        // regardless of whether it was freshly fetched or reused (resume case).
+        if (std::filesystem::exists(calib_config)) {
+            try {
+                std::filesystem::create_directories(config_dir);
+                std::filesystem::path backup_path = std::filesystem::path(config_dir) / "calib.yaml";
+                std::filesystem::copy_file(calib_config, backup_path,
+                    std::filesystem::copy_options::overwrite_existing);
+                RCLCPP_INFO(
+                    rclcpp::get_logger("device_cb"),
+                    "========== [CALIB] BACKUP -> %s ==========",
+                    backup_path.string().c_str());
+            } catch (const std::exception& e) {
+                RCLCPP_WARN(
+                    rclcpp::get_logger("device_cb"),
+                    "Failed to save calibration backup to config dir: %s",
+                    e.what());
+            }
         }
         
         // Push device identity / version into the binary data logger's info.txt.
@@ -1515,9 +1571,20 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             RCLCPP_INFO(rclcpp::get_logger("device_cb"),
                        "Command interface ready. Use: echo 'set save_map 1' > %s", g_command_file_path.c_str());
         
-        bool load_status = g_ros_object->loadCameraParams(calib_config);
-        if (g_sendrgb_undistort &&  load_status == 0) {
-            g_ros_object->buildUndistortMap();
+        if (std::filesystem::exists(calib_config)) {
+            RCLCPP_INFO(
+                rclcpp::get_logger("device_cb"),
+                "========== [CALIB] READ <- %s ==========",
+                calib_config.c_str());
+            bool load_status = g_ros_object->loadCameraParams(calib_config);
+            if (g_sendrgb_undistort && load_status == 0) {
+                g_ros_object->buildUndistortMap();
+            }
+        } else {
+            RCLCPP_WARN(
+                rclcpp::get_logger("device_cb"),
+                "========== [CALIB] NOT FOUND <- %s (skip camera params load) ==========",
+                calib_config.c_str());
         }
 
             RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Software connection successful in %ld seconds", 
@@ -1714,6 +1781,7 @@ int main(int argc, char *argv[])
         g_dtof_fps      = get_key_value("dtof_fps", 145);  // Read DTOF frame rate from config (100=10fps, 145=14.5fps)
         g_sendodom      = get_key_value("sendodom", 1);
         g_send_odom_baselink_tf = get_key_value("send_odom_baselink_tf", 0);
+        g_tf_extra_publish_rate = get_key_value("tf_extra_publish_rate", 0);
         g_sendcloudslam = get_key_value("sendcloudslam", 0);
         g_sendcloudrender = get_key_value("sendcloudrender", 1);
         g_sendrgb_compressed = get_key_value("sendrgbcompressed", 1);
@@ -1732,6 +1800,9 @@ int main(int argc, char *argv[])
         if (g_send_odom_baselink_tf) {
             g_rosNodeControlImpl.setSendOdomBaseLinkTF(true);
         }
+
+        g_rosNodeControlImpl.setTfExtraPublishRate(g_tf_extra_publish_rate);
+        g_ros_object->startTfExtraPublishTimer();
 
         auto get_key_str_value = [&](const std::string& key, const std::string& default_value) -> std::string {
             auto it = keys_w_str_val.find(key);
@@ -1845,6 +1916,7 @@ int main(int argc, char *argv[])
 
     if (!deviceConnected) {
         if (g_ros_object) {
+            g_ros_object->stopTfExtraPublishTimer();
             g_ros_object.reset();   // destroys all publishers/subscribers
         }
         node.reset();              // destroy the node first
@@ -1884,6 +1956,10 @@ int main(int argc, char *argv[])
 
             // Wait 0.1 seconds
             rate.sleep();
+        }
+
+        if (g_ros_object) {
+            g_ros_object->stopTfExtraPublishTimer();
         }
         rclcpp::shutdown();
 

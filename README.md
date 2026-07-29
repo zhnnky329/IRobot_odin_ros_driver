@@ -1,6 +1,6 @@
 # Odin_ROS_Driver 使用说明
 
-本仓库为XDU IRobot战队为适配战队哨兵机器人导航使用版本，非官方原版驱动，主要对官方odin驱动进行去ros1处理并将tf变换修改为直接发布完整的map -> odom -> odin1_base_link。
+本仓库为XDU IRobot战队为适配战队哨兵机器人导航使用版本，非官方原版驱动，主要对官方Odin驱动进行去ROS1处理，保留完整ROS2 Humble版本。并修改TF主链为完整 map -> odom -> imu -> lidar，并发布odom -> camera_0。
 
 
 
@@ -20,7 +20,7 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ## 1. 版本
 
-当前版本：v0.13.0
+当前版本：v0.13.1
 
 所需设备固件版本：v0.13.0
 
@@ -542,7 +542,7 @@ Device ready and streams activated
 
 **报错信息**
 ```shell
-[rviz2-3] Warning: TF_OLD_DATA ignoring data from the past for frame odin1_base_link at time 20.547632 according to authority Authority undetectable
+[rviz2-3] Warning: TF_OLD_DATA ignoring data from the past for frame imu at time 20.547632 according to authority Authority undetectable
 [rviz2-3] Possible reasons are listed at http://wiki.ros.org/tf/Errors%20explained
 [rviz2-3]          at line 294 in ./src/buffer_core.cpp
 ```

@@ -36,9 +36,16 @@ register_keys:
   # 里程计数据
   sendodom: 1             # 0: 关闭; 1: 开启
 
-  # 从odom到base_link的TF变换。除非确实需要关闭，否则请保持开启。
-  # 注意：对rviz显示cloud_raw至关重要。
+  # 从odom到imu的TF变换。除非确实需要关闭，否则请保持开启。
+  # 注意：该参数名为兼容旧版本保留，实际控制odom -> imu
+  # 注意：对rviz显示lidar坐标系下的cloud_raw至关重要。
   send_odom_baselink_tf: 1 # 0: 关闭; 1: 开启
+
+  # TF额外补发频率，单位Hz。
+  # 0：关闭，只在收到真实里程计数据时发布。
+  # 大于 0：以指定频率补发odom -> imu和imu -> lidar。
+  # 主要用于解决 ROS2 Jazzy 下点云时间戳领先导致的TF外推错误。
+  tf_extra_publish_rate: 0 # Humble 默认保持关闭
 
   # 原始dtof数据
   senddtof: 1             # 0: 关闭; 1: 开启
