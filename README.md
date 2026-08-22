@@ -20,7 +20,7 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ## 1. 版本
 
-当前版本：v0.13.1
+当前版本：v0.14.0
 
 所需设备固件版本：v0.13.0
 
@@ -690,6 +690,68 @@ ros2 bag record -s mcap --max-cache-size 1073741824 \
 # 放大内核 UDP socket buffer（400 Hz RELIABLE 流量最常见的隐藏瓶颈，默认仅 208 KB）。
 sudo sysctl -w net.core.rmem_max=33554432
 sudo sysctl -w net.core.wmem_max=33554432
+```
+
+### 5.14 Ubuntu 24.04（ROS2 Jazzy）下 RViz 点云/TF 无法转换
+
+**现象**
+
+当 RViz 的 Fixed Frame 设为 `odom` 时，位于 `lidar` 坐标系的
+`cloud_raw` 无法显示，并且 `odom -> imu -> lidar` 链出现 transform
+或 extrapolation 错误。同一配置在 Ubuntu 22.04（Humble）下通常正常。
+
+**原因**
+
+设备点云时间戳通常比里程计时间戳超前约 100 ms。ROS2 Jazzy 的 tf2
+采用严格的时间戳查找；如果 TF 只按里程计频率和里程计时间戳发布，
+就可能找不到覆盖点云时间戳的变换。
+
+**解决方案**
+
+在 `config/control_command.yaml` 中将 `tf_extra_publish_rate` 设为大于
+`0` 的值，例如：
+
+```yaml
+tf_extra_publish_rate: 100  # 0：关闭；大于 0：按指定频率补发 TF
+```
+
+该参数会按设定频率、以推进的时间戳持续补发 `odom -> imu` 与
+`imu -> lidar`。Ubuntu 22.04（Humble）下通常保持为 `0` 即可。
+
+### 5.15 低性能主机出现 USB `transfer no mem` / `transfer error`
+
+**现象**
+
+```shell
+<ERROR>: submit x transfer fail LIBUSB_ERROR_NO_MEM.
+<ERROR>: transfer error: LIBUSB_TRANSFER_ERROR.
+```
+
+低性能主机或嵌入式 ARM 平台运行一段时间后，可能因 libusb 异步传输
+占满 usbfs 内存池而出现上述错误。v0.14.0 的 SDK 已限制同时进行的
+OUT 传输数量，并在传输结束时释放缓冲区，修复此前的 USB 内存泄漏。
+
+在慢速主机或传输重定位地图等大文件时，仍建议适当提高 usbfs 内存：
+
+```shell
+# 查看当前值（通常默认为 16 MB）
+cat /sys/module/usbcore/parameters/usbfs_memory_mb
+
+# 临时提高到 128 MB，重启后失效
+echo 128 | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb
+```
+
+如需永久生效，可将以下内核启动参数加入 GRUB 或板卡 bootargs：
+
+```text
+usbcore.usbfs_memory_mb=128
+```
+
+也可以使用 modprobe 配置：
+
+```shell
+echo "options usbcore usbfs_memory_mb=128" | \
+    sudo tee /etc/modprobe.d/usbcore.conf
 ```
 
 ## 6. 联系方式

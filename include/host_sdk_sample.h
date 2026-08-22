@@ -1020,8 +1020,9 @@ void publishRgb(capture_Image_List_t *stream) {
             T_CL(3, 2) = 0.0;
             T_CL(3, 3) = 1.0;
 
-            // This is the transform published as imu -> lidar.
-            const Eigen::Matrix4d T_imu_lidar = T_IL.inverse();
+            // T_IL from SDK is body_T_lidar (imu -> lidar, pose of lidar in imu frame,
+            // matches the fixed extrinsic spec T^imu_lidar), use it directly without inverting
+            const Eigen::Matrix4d T_imu_lidar = T_IL;
 
             std::lock_guard<std::mutex> lock(extrinsics_mutex_);
             cached_T_imu_lidar_ = T_imu_lidar;
@@ -1190,9 +1191,11 @@ void publishRgb(capture_Image_List_t *stream) {
                             T_odom_imu(1, 3) = msg.pose.pose.position.y;
                             T_odom_imu(2, 3) = msg.pose.pose.position.z;
 
-                            // Follow the official v0.13.1 composition.
+                            // T_CL is camera <- lidar; this chain needs
+                            // lidar <- camera, so invert T_CL here.
                             const Eigen::Matrix4d T_odom_camera =
-                                T_odom_imu * cached_T_imu_lidar_ * cached_T_CL_;
+                                T_odom_imu * cached_T_imu_lidar_ *
+                                cached_T_CL_.inverse();
                             Eigen::Quaterniond q_odom_camera(T_odom_camera.block<3, 3>(0, 0));
                             q_odom_camera.normalize();
 
