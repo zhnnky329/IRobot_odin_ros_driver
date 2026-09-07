@@ -62,6 +62,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Set optimization flags
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2")
 
+# Symbolization support for the SDK crash handler.
+option(ODIN_ENABLE_BACKTRACE "Keep symbols and frame pointers for crash backtraces" ON)
+if(ODIN_ENABLE_BACKTRACE)
+    set(BACKTRACE_FLAGS "-g -fno-omit-frame-pointer -funwind-tables -fasynchronous-unwind-tables")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${BACKTRACE_FLAGS}")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${BACKTRACE_FLAGS}")
+    set(CMAKE_ENABLE_EXPORTS ON)
+    message(STATUS "Backtrace symbols enabled (-g, frame pointers, -rdynamic)")
+endif()
+
 # Find common dependencies
 find_package(PkgConfig REQUIRED)
 find_package(OpenCV REQUIRED)
@@ -115,8 +125,8 @@ set(COMMON_LIBS
     find_package(tf2_geometry_msgs REQUIRED)
     find_package(ament_index_cpp REQUIRED)
 
-    # ---- AE/AWB debug services ----
-    # Generate C++ bindings for the 4 .srv files in srv/. The generated
+    # ---- Runtime services ----
+    # Generate C++ bindings for the .srv files in srv/. The generated
     # headers are linked into host_sdk_sample so it can host the services.
     find_package(rosidl_default_generators REQUIRED)
     rosidl_generate_interfaces(${PROJECT_NAME}
@@ -124,6 +134,9 @@ set(COMMON_LIBS
         "srv/GetAwb.srv"
         "srv/SetAe.srv"
         "srv/SetAwb.srv"
+        "srv/GetDeviceLogs.srv"
+        "srv/SaveMap.srv"
+        "srv/ResetAlgo.srv"
     )
 
     # Create executable
@@ -316,4 +329,3 @@ message(STATUS "Target platform: ${TARGET_PLATFORM}")
 message(STATUS "lydHostApi library: ${LYD_HOST_API_LIB}")
 message(STATUS "libusb library: ${LIBUSB_LIBRARIES}")
 message(STATUS "=======================================")
-

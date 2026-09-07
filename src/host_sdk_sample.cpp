@@ -50,7 +50,10 @@ limitations under the License.
     #include "odin_ros_driver/srv/get_awb.hpp"
     #include "odin_ros_driver/srv/set_ae.hpp"
     #include "odin_ros_driver/srv/set_awb.hpp"
-#define ros_driver_version "0.14.0"
+    #include "odin_ros_driver/srv/get_device_logs.hpp"
+    #include "odin_ros_driver/srv/save_map.hpp"
+    #include "odin_ros_driver/srv/reset_algo.hpp"
+#define ros_driver_version "0.14.3"
 #define required_firmware_version_major 0
 #define required_firmware_version_minor 13
 #define required_firmware_version_patch 0
@@ -137,6 +140,12 @@ int g_use_host_ros_time = 0;
 int g_save_log = 0;
 int g_cloud_raw_confidence_threshold = 35;
 int g_dtof_fps = 145;  // DTOF sensor frame rate: 100 (10fps) or 145 (14.5fps)
+
+// RGB camera configuration
+int g_rgb_format = 1;     // 0: NV12; 1: MJPEG
+int g_rgb_width = 1600;   // Image width in pixels
+int g_rgb_height = 1296;  // Image height in pixels
+int g_rgb_fps = 100;      // Frame rate * 10
 
 std::filesystem::path log_root_dir_;
 int g_custom_map_mode = 0;
@@ -480,6 +489,21 @@ static void process_command_file() {
                         }).detach();
                     }
                     return;  // save_map=1 handled, skip the generic set path below
+                }
+
+                // Host-side SPAD crosstalk filter; this is an SDK switch rather
+                // than a device custom parameter.
+                if (param_name == "spad_filter") {
+                    int result = lidar_enable_spad_filter(value);
+                    if (result == 0) {
+                        RCLCPP_INFO(rclcpp::get_logger("command_processor"),
+                                    "Successfully set %s = %d", param_name.c_str(), value);
+                    } else {
+                        RCLCPP_ERROR(rclcpp::get_logger("command_processor"),
+                                     "Failed to set %s = %d, error: %d",
+                                     param_name.c_str(), value, result);
+                    }
+                    return;
                 }
 
                 // Generic path for all other parameters (and save_map=0 / save_map=N>1).
@@ -1394,6 +1418,26 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             RCLCPP_INFO(rclcpp::get_logger("ros[host_sdk_sample]"), 
                 "DTOF sensor frame rate set to %.1f fps", g_dtof_fps / 10.0);
 
+        // RGB configuration must be applied after opening the device and before
+        // starting or activating streams.
+        if (g_sendrgb) {
+            lidar_rgb_para_t rgb_para{};
+            rgb_para.format = static_cast<lidar_rgb_format_e>(g_rgb_format);
+            rgb_para.width = static_cast<uint32_t>(g_rgb_width);
+            rgb_para.height = static_cast<uint32_t>(g_rgb_height);
+            rgb_para.fps = static_cast<uint32_t>(g_rgb_fps);
+
+            int rgb_rc = lidar_set_rgb_parameter(odinDevice, &rgb_para);
+            if (rgb_rc != 0) {
+                RCLCPP_WARN(rclcpp::get_logger("ros[host_sdk_sample]"),
+                            "set RGB parameter failed (rc=%d): format=%d, %dx%d@%d",
+                            rgb_rc, g_rgb_format, g_rgb_width, g_rgb_height, g_rgb_fps);
+            } else {
+                RCLCPP_INFO(rclcpp::get_logger("ros[host_sdk_sample]"),
+                            "RGB camera configured: format=%d, %dx%d@%.1f fps",
+                            g_rgb_format, g_rgb_width, g_rgb_height, g_rgb_fps / 10.0);
+            }
+        }
 
         if (lidar_set_mode(odinDevice, type)) {
                 RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Set mode failed");
@@ -1410,18 +1454,9 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
 
             RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Custom map mode: %d", g_custom_map_mode);
 
-        if (g_custom_map_mode == 1) {
-            int save_map_init_value = 0;
-            int result = lidar_set_custom_parameter(odinDevice, "save_map", &save_map_init_value, sizeof(int));
-
-            if (result == 0) {
-                    RCLCPP_INFO(rclcpp::get_logger("command_processor"), 
-                            "Successfully initialized %s = %d", "save_map", save_map_init_value);
-            } else {
-                    RCLCPP_ERROR(rclcpp::get_logger("command_processor"), 
-                                "Failed to initialize %s = %d, error: %d", "save_map", save_map_init_value, result);
-            } 
-        } else if (g_custom_map_mode == 2) {
+        // save_map=0 is initialized after streaming starts because the device
+        // only accepts the parameter while streaming.
+        if (g_custom_map_mode == 2) {
             bool result = false;
             int retryTime = 3;
             if (g_relocalization_map_abs_path != "" && std::filesystem::exists(g_relocalization_map_abs_path)) {
@@ -1550,6 +1585,21 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             lidar_activate_stream_type(odinDevice, LIDAR_DT_SLAM_CLOUD);
         } else {
             lidar_deactivate_stream_type(odinDevice, LIDAR_DT_SLAM_CLOUD);
+        }
+
+        if (g_custom_map_mode == 1) {
+            int save_map_init_value = 0;
+            int result = lidar_set_custom_parameter(
+                odinDevice, "save_map", &save_map_init_value, sizeof(int));
+            if (result == 0) {
+                RCLCPP_INFO(rclcpp::get_logger("device_cb"),
+                            "Successfully initialized %s = %d",
+                            "save_map", save_map_init_value);
+            } else {
+                RCLCPP_ERROR(rclcpp::get_logger("device_cb"),
+                             "Failed to initialize %s = %d, error: %d",
+                             "save_map", save_map_init_value, result);
+            }
         }
         
         software_connect_timing = false;
@@ -1735,9 +1785,105 @@ int main(int argc, char *argv[])
             res->success = (rc == 0);
         });
 
+    auto srv_get_device_logs = node->create_service<odin_ros_driver::srv::GetDeviceLogs>(
+        "/odin1/get_device_logs",
+        [](const std::shared_ptr<odin_ros_driver::srv::GetDeviceLogs::Request> req,
+           std::shared_ptr<odin_ros_driver::srv::GetDeviceLogs::Response> res) {
+            if (odinDevice == nullptr) {
+                res->success = false;
+                res->rc = -100;
+                return;
+            }
+            int rc = lidar_get_logs(odinDevice, req->dest_dir.c_str());
+            res->rc = rc;
+            res->success = (rc == 0);
+        });
+
+    auto srv_save_map = node->create_service<odin_ros_driver::srv::SaveMap>(
+        "/odin1/save_map",
+        [](const std::shared_ptr<odin_ros_driver::srv::SaveMap::Request> req,
+           std::shared_ptr<odin_ros_driver::srv::SaveMap::Response> res) {
+            if (odinDevice == nullptr) {
+                res->success = false;
+                res->rc = -100;
+                return;
+            }
+
+            int value = req->value;
+            if (value != 1) {
+                int rc = lidar_set_custom_parameter(
+                    odinDevice, "save_map", &value, sizeof(int));
+                res->rc = rc;
+                res->success = (rc == 0);
+                return;
+            }
+
+            if (g_map_transfer_in_progress.load()) {
+                res->success = false;
+                res->rc = -2;
+                RCLCPP_WARN(rclcpp::get_logger("service"),
+                            "Map transfer already in progress, ignoring save_map=1 request");
+                return;
+            }
+
+            auto now = std::chrono::system_clock::now();
+            std::time_t t = std::chrono::system_clock::to_time_t(now);
+            std::tm tm{};
+            localtime_r(&t, &tm);
+            char map_save_time[32];
+            std::strftime(map_save_time, sizeof(map_save_time), "%Y%m%d_%H%M%S", &tm);
+
+            std::string map_dir = g_mapping_result_dest_dir.empty()
+                ? map_root_dir_.string() : g_mapping_result_dest_dir;
+            std::string map_name = g_mapping_result_file_name.empty()
+                ? "map_" + std::string(map_save_time) + ".bin"
+                : g_mapping_result_file_name;
+
+            RCLCPP_INFO(rclcpp::get_logger("service"),
+                        "Map save triggered, will transfer to [%s/%s]",
+                        map_dir.c_str(), map_name.c_str());
+            g_map_transfer_in_progress.store(true);
+            std::thread([map_dir, map_name]() {
+                int rc = lidar_save_map(
+                    odinDevice, map_dir.c_str(), map_name.c_str(), 0);
+                g_map_transfer_in_progress.store(false);
+                if (rc == 0) {
+                    RCLCPP_INFO(rclcpp::get_logger("map_transfer"),
+                                "Map transfer completed: %s/%s",
+                                map_dir.c_str(), map_name.c_str());
+                } else if (rc == -2) {
+                    RCLCPP_WARN(rclcpp::get_logger("map_transfer"),
+                                "Map transfer skipped: device is busy with another transfer");
+                } else {
+                    RCLCPP_WARN(rclcpp::get_logger("map_transfer"),
+                                "Map transfer failed, error code: %d", rc);
+                }
+            }).detach();
+
+            res->rc = 0;
+            res->success = true;
+        });
+
+    auto srv_reset_algo = node->create_service<odin_ros_driver::srv::ResetAlgo>(
+        "/odin1/reset_algo",
+        [](const std::shared_ptr<odin_ros_driver::srv::ResetAlgo::Request> req,
+           std::shared_ptr<odin_ros_driver::srv::ResetAlgo::Response> res) {
+            if (odinDevice == nullptr) {
+                res->success = false;
+                res->rc = -100;
+                return;
+            }
+            int value = req->value;
+            int rc = lidar_set_custom_parameter(
+                odinDevice, "algo_reset", &value, sizeof(int));
+            res->rc = rc;
+            res->success = (rc == 0);
+        });
+
     RCLCPP_INFO(node->get_logger(),
-        "AE/AWB debug services ready: "
-        "/odin1/get_ae /odin1/get_awb /odin1/set_ae /odin1/set_awb");
+        "Services ready: "
+        "/odin1/get_ae /odin1/get_awb /odin1/set_ae /odin1/set_awb; "
+        "/odin1/get_device_logs /odin1/save_map /odin1/reset_algo");
 
     // Register signal handlers for Ctrl+C
     signal(SIGINT, signal_handler);
@@ -1779,6 +1925,10 @@ int main(int argc, char *argv[])
         g_cloud_raw_confidence_threshold = get_key_value("cloud_raw_confidence_threshold", 35);
         g_rosNodeControlImpl.setCloudRawConfidenceThreshold(g_cloud_raw_confidence_threshold);
         g_dtof_fps      = get_key_value("dtof_fps", 145);  // Read DTOF frame rate from config (100=10fps, 145=14.5fps)
+        g_rgb_format    = get_key_value("rgb_format", 1);
+        g_rgb_width     = get_key_value("rgb_width", 1600);
+        g_rgb_height    = get_key_value("rgb_height", 1296);
+        g_rgb_fps       = get_key_value("rgb_fps", 100);
         g_sendodom      = get_key_value("sendodom", 1);
         g_send_odom_baselink_tf = get_key_value("send_odom_baselink_tf", 0);
         g_tf_extra_publish_rate = get_key_value("tf_extra_publish_rate", 0);

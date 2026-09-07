@@ -20,9 +20,9 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ## 1. 版本
 
-当前版本：v0.14.0
+当前版本：v0.14.3
 
-所需设备固件版本：v0.13.0
+所需设备固件版本：v0.14.0
 
 ## 2. 环境准备
 
@@ -425,6 +425,10 @@ ros2 interface show odin_ros_driver/srv/SetAe
 - 手动模式**不会**跨重启保留；每次重连默认回到 AUTO。
 - 返回 `rc = -100` 表示 driver 还没打开设备，等到 driver 日志显示 `device connected` 再调用。
 - 最大可用 `exposure_time` 受帧周期 `1/fps` 限制。在 `dtof_fps = 290`（29 Hz、周期 ~34 ms）下，上限 0.033 s 已经贴到帧边界。
+
+### 4.7 运行时设备控制
+
+除上述 AE/AWB 服务外，驱动还提供 `/odin1/get_device_logs`、`/odin1/save_map` 和 `/odin1/reset_algo`。完整请求字段、返回码和 `set_param.sh` 用法见 [运行时服务说明](docs/runtime_service_operations.md)。
 
 ## 5. 常见问题（FAQ）
 ### 5.1 重新启动 host SDK 触发 Segmentation fault

@@ -54,7 +54,17 @@ register_keys:
   # dtof传感器帧率。支持的值：100（10fps）或145（14.5fps）
   # 更高的帧率可提供更平滑的点云数据，但可能会增加数据带宽
   # 注意：数值需乘以10（例如，145表示14.5fps）
-  dtof_fps: 100           # 100: 10fps; 145: 14.5fps; 290: dtof 10Hz + 相机 29Hz
+  dtof_fps: 100           # 100: 10fps; 145: 14.5fps
+
+  # RGB摄像头配置。在数据流启动前通过lidar_set_rgb_parameter()下发。
+  # RGB帧率与DTOF帧率必须使用以下有效组合：
+  # rgb_fps=100 + dtof_fps=100（RGB约10.264Hz，DTOF 10Hz）
+  # rgb_fps=145 + dtof_fps=145（RGB约14.472Hz，DTOF 14.5Hz）
+  # rgb_fps=290 + dtof_fps=100（RGB约28.92Hz，DTOF 10Hz）
+  rgb_format: 1           # 0: NV12; 1: MJPEG
+  rgb_width: 1600
+  rgb_height: 1296
+  rgb_fps: 100            # 帧率乘以10；同步后先使用稳定的100/100组合
 
   # SLAM点云数据
   sendcloudslam: 1        # 0: 关闭; 1: 开启
