@@ -1,8 +1,6 @@
 # Odin_ROS_Driver 使用说明
 
-本仓库为XDU IRobot战队适配哨兵机器人导航使用的版本，非官方原版驱动。主要对官方Odin驱动进行去ROS1处理，保留ROS2 Humble版本。
-
-本次将IMU和雷达坐标系改为 `odin1_imu` 和 `odin1_lidar`，话题名不变。TF主链为 `odom -> odin1_imu -> odin1_lidar -> camera_0`，其中后两段为静态TF，第一段随里程计发布。重定位成功后再发布 `map -> odom`。同时修正了IMU姿态标记、图像坐标系和部分配置开关，RViz仍默认开启。
+本仓库为XDU IRobot战队适配哨兵机器人导航使用的版本，非官方原版驱动，主要对官方Odin驱动进行去ROS1处理，并进行tf的修改适配，以及修正imu姿态标记、图像坐标系和部分配置
 
 Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
@@ -32,9 +30,7 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ● Ubuntu 22.04（ROS2 Humble）；
 
-● Ubuntu 18.04：当前不支持；
-
-● Ubuntu 24.04：非官方支持，可能需要额外修改。
+● Ubuntu 24.04：ROS2 Jazzy
 
 ### 2.2 依赖项
 
