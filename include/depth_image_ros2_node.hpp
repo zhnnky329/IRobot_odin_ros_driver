@@ -16,7 +16,6 @@ limitations under the License.
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/image.hpp>
-#include <sensor_msgs/msg/compressed_image.hpp>
 
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl/point_types.h>
@@ -56,23 +55,19 @@ public:
 
 private:
     std::string cloud_raw_topic_;
-    std::string color_compressed_topic_;
     std::string color_raw_topic_;
     std::string depth_image_topic_;
     std::string depth_cloud_topic_;
 
     message_filters::Subscriber<sensor_msgs::msg::PointCloud2> cloud_sub_;
-    message_filters::Subscriber<sensor_msgs::msg::CompressedImage> color_compressed_sub_;
     message_filters::Subscriber<sensor_msgs::msg::Image> color_sub_;
 
     typedef message_filters::sync_policies::ApproximateTime<
         sensor_msgs::msg::PointCloud2, 
-        // sensor_msgs::msg::CompressedImage,
         sensor_msgs::msg::Image> MySyncPolicy;
     typedef message_filters::Synchronizer<MySyncPolicy> Sync;
     std::shared_ptr<Sync> sync_;
 
-    std::shared_ptr<image_transport::ImageTransport> it_;
     image_transport::Publisher depth_image_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr depth_cloud_pub_;
 
@@ -82,7 +77,6 @@ private:
     PointCloudToDepthConverter::CameraParams loadCameraParams();
 
     void syncCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud_msg,
-                      // const sensor_msgs::msg::CompressedImage::ConstSharedPtr image_msg,
                       const sensor_msgs::msg::Image::ConstSharedPtr color_msg);
 
 

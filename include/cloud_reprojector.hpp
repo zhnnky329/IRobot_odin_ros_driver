@@ -38,7 +38,7 @@ public:
 
     struct ExtrinsicParams
     {
-        Eigen::Matrix4d Tcl = Eigen::Matrix4d::Identity();  // camera to lidar
+        Eigen::Matrix4d Tcl = Eigen::Matrix4d::Identity();  // lidar to camera
         Eigen::Matrix4d Til = Eigen::Matrix4d::Identity();  // lidar to imu (fixed)
         Eigen::Matrix4d Tic = Eigen::Matrix4d::Identity();  // camera to imu (calculated)
     };

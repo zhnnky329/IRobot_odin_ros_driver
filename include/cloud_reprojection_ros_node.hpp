@@ -55,14 +55,12 @@ private:
 
     std::string cloud_slam_topic_;
     std::string odometry_topic_;
-    std::string wiwc_topic_;
     std::string reprojected_image_topic_;
 
     message_filters::Subscriber<PointCloud2> cloud_sub_;
     message_filters::Subscriber<Odometry> odom_sub_;
-    message_filters::Subscriber<Odometry> wiwc_sub_;
 
-    typedef message_filters::sync_policies::ApproximateTime<PointCloud2, Odometry, Odometry> MySyncPolicy;
+    typedef message_filters::sync_policies::ApproximateTime<PointCloud2, Odometry> MySyncPolicy;
     typedef message_filters::Synchronizer<MySyncPolicy> Sync;
     std::shared_ptr<Sync> sync_;
 
@@ -72,6 +70,5 @@ private:
 
     void loadParameters();
     void syncCallback(const PointCloud2::ConstSharedPtr& cloud_msg,
-                      const Odometry::ConstSharedPtr& odom_msg,
-                      const Odometry::ConstSharedPtr& wiwc_msg);
+                      const Odometry::ConstSharedPtr& odom_msg);
 };

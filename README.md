@@ -1,8 +1,8 @@
 # Odin_ROS_Driver 使用说明
 
-本仓库为XDU IRobot战队为适配战队哨兵机器人导航使用版本，非官方原版驱动，主要对官方Odin驱动进行去ROS1处理，保留完整ROS2 Humble版本。并修改TF主链为完整 map -> odom -> imu -> lidar，并发布odom -> camera_0。
+本仓库为XDU IRobot战队适配哨兵机器人导航使用的版本，非官方原版驱动。主要对官方Odin驱动进行去ROS1处理，保留ROS2 Humble版本。
 
-
+本次将TF主链调整为 `odom -> imu -> lidar -> camera_0`，其中 `imu -> lidar` 和 `lidar -> camera_0` 改为静态TF，`odom -> imu` 只随里程计发布，重定位成功后再发布 `map -> odom`。同时修正了IMU姿态标记、图像坐标系和部分配置开关，RViz仍默认开启。
 
 Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
@@ -22,7 +22,7 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 当前版本：v0.14.6（IRobot ROS 2 分支，选择性同步[官方 v0.14.3 至 v0.14.6 的改动](https://github.com/manifoldsdk/odin_ros_driver/compare/a592cf2cc...978bae984)）。
 
-本次更新包含 SDK、USB 重连、标定校验、自动曝光上限和录包配置。保留队内 TF 链，未引入 MAVROS、在线切换 SLAM 模式或切图服务。双雷达接入见 [MID-360 联调](#mid360)。
+本次更新包含 SDK、USB 重连、标定校验、自动曝光上限和录包配置。未引入 MAVROS、在线切换 SLAM 模式或切图服务。双雷达接入见 [MID-360 联调](#mid360)。
 
 所需设备固件版本：v0.14.0
 
@@ -171,7 +171,7 @@ ros2 launch odin_ros_driver odin1_ros2.launch.py config_file:=/absolute/path/con
 
 如果初次重定位失败，系统会暂时进入回退 SLAM 模式（该状态下不可保存地图）。此期间你可以自由移动 odin1，系统会在后台持续尝试重定位。匹配成功后，会发布 map 与 odom 之间的 TF。（小提示：初始化后轻轻摇晃/移动设备有时有助于提高重定位成功率。）
 
-以下话题发布在 odom 坐标系下：`/odin1/cloud_slam, /odin1/odom, /odin1/highodom and /odin1/path`。如需在 map 坐标系下使用，请应用 map->odom 的 TF。
+以下话题发布在 odom 坐标系下：`/odin1/cloud_slam`、`/odin1/odometry`、`/odin1/odometry_highfreq` 和 `/odin1/path`。如需在 map 坐标系下使用，请应用 map->odom 的 TF。
 
 ## 4. 文件结构与数据格式
 ### 4.1 文件结构
@@ -228,18 +228,21 @@ Odin ROS 驱动的内部参数定义在 config/control_command.yaml。下面是�
 
 | Topic                           | control_command.yaml | 详细说明 |
 |--------------------------------|----------------------|----------|
-| odin1/imu                      | sendimu              | IMU 话题 |
-| odin1/image                    | sendrgb              | RGB 相机图像（由设备端原始 JPEG 解码得到，bgr8 格式） |
-| odin1/image/undistorted        | sendrgbundistort     | 去畸变 RGB 图像（基于设备提供的 calib.yaml 处理） |
-| odin1/image/compressed         | sendrgbcompressed    | RGB 压缩图像（设备原始 JPEG 数据） |
+| odin1/imu                      | sendimu              | 原始角速度和线加速度，无姿态估计（`orientation_covariance[0] = -1`） |
+| odin1/image                    | sendrgb              | RGB 相机图像（bgr8，坐标系为 `camera_0`） |
+| odin1/image/undistorted        | sendrgbundistort     | 去畸变 RGB 图像（需开启 `sendrgb`） |
+| odin1/image/compressed         | sendrgbcompressed    | 可单独开启。MJPEG 直接转发，NV12 在主机编码为 JPEG |
 | odin1/cloud_raw                | senddtof             | 原始点云（Raw_Cloud） |
 | odin1/cloud_render             | sendcloudrender      | 渲染点云（由 raw 点云 + rgb 图像 + 设备 calib.yaml 计算得到） |
 | odin1/cloud_slam               | sendcloudslam        | SLAM 点云 |
 | odin1/odometry                 | sendodom             | 里程计（Odom） |
 | odin1/odometry_highfreq        | sendodom             | 高频里程计 |
 | odin1/path                     | showpath             | 里程计轨迹（Path） |
-| tf                             | sendodom             | TF 树 |
-| odin1/depth_img_competetion    | senddepth            | 稠密深度图（Demo，计算资源消耗高；与 odin1/image_undistort 一一对应。请直接订阅该话题而非 echo；其值本身已是深度数据，无需再次转换） |
+| tf                             | send_odom_baselink_tf | 发布 `odom -> imu`（需开启 `sendodom`），重定位成功后的 `map -> odom` 独立发布 |
+| tf_static                      | send_static_tf       | 固定外参 `imu -> lidar -> camera_0`，设备就绪后发布，重连时更新 |
+| odin1/wiwc                     | —                    | 保留 SDK 外参调试数据，TF 和重投影不依赖该话题 |
+| odin1/overlay_image            | sendoverlay          | 启动图像叠加节点，默认输入为重投影图和去畸变图 |
+| odin1/depth_img_competetion    | senddepth            | 稠密深度图（Demo，计算资源消耗高；需开启 `senddtof` 和 `sendrgb`。请直接订阅该话题而非 echo；其值本身已是深度数据，无需再次转换） |
 | odin1/depth_img_competetion_cloud | senddepth         | 稠密深度点云（Demo，计算资源消耗高） |
 | odin1/reprojected_image        | sendreprojection     | 重投影图像（使用里程计将 cloud_slam 投影到相机图像上，主机侧处理） |
 
@@ -297,10 +300,11 @@ float32 rgb           // RGB 值
 
 | control_command.yaml                         | 详细说明 |
 |---------------------------------------------|----------|
+| streamctrl                                    | 设为 0 时主驱动直接退出，不打开设备。 |
 | use_host_ros_time                             | 0 使用设备时间（默认）。1 使用节点处理数据时的 ROS 时间。2 用设备时间减去平滑后的时钟偏移，映射到主机时间轴。 |
 | strict_usb3.0_check                           | 严格 USB3.0 检查：关闭时，即使连接不满足 USB3.0 也允许连接（仍强烈建议使用 USB3.0）。 |
 | recorddata                                    | 以专有格式录制数据（可导入 MindCloud(TM) 后处理）。注意：会占用大量存储空间，测试数据显示 10 分钟约 9.5G。录制文件（IMU / 图像 / 点云 / Pose / Rotate）中每帧的时间戳与 `use_host_ros_time` 采用相同对齐策略：模式 1 取主机系统时间，模式 2 应用设备与主机间的平滑偏移。 |
-| devstatuslog                                  | 设备状态记录：保存设备状态（SoC 温度、CPU 使用率、内存、dtof 传感器温度等）以及数据收发速率到 log 目录下的 dev_status.csv。每次启动驱动都会创建新文件。 |
+| devstatuslog                                  | 设备状态记录：保存设备状态（SoC 温度、CPU 使用率、内存、dtof 传感器温度等）以及数据收发速率到 log 目录下的 dev_status.csv。启用后按连接记录。 |
 | showcamerapose                                | 显示相机位姿与视场。 |
 | custom_map_mode                               | 工作模式：0 - 里程计模式（map 与 odom 同位姿）；1 - 建图模式（含回环），支持保存地图；2 - 重定位模式，需要指定地图绝对路径；重定位成功后将输出 map 与 odom 的 TF 关系。 |
 | custom_init_pos                               | 初始化位姿（当前未使用）。 |
@@ -557,7 +561,7 @@ Device ready and streams activated
 
 **测试方法**
 
-在 control_command.yaml 中将 sendrgb = 0（禁用 odin1/image）后再试。如果此时驱动可以正常运行，通常意味着系统中存在多套 OpenCV 版本导致问题。
+在 control_command.yaml 中同时设置 `sendrgb: 0` 和 `sendrgbcompressed: 0` 后再试。如果此时驱动可以正常运行，通常意味着系统中存在多套 OpenCV 版本导致问题。
 
 **处理方法**
 
@@ -717,31 +721,16 @@ sudo sysctl -w net.core.rmem_max=33554432
 sudo sysctl -w net.core.wmem_max=33554432
 ```
 
-### 5.14 Ubuntu 24.04（ROS2 Jazzy）下 RViz 点云/TF 无法转换
+### 5.14 RViz 点云/TF 无法转换
 
-**现象**
+当 Fixed Frame 设为 `odom` 时，若 `cloud_raw` 无法显示，可先切到 `lidar` 确认点云，再用以下命令分别检查静态外参和里程计：
 
-当 RViz 的 Fixed Frame 设为 `odom` 时，位于 `lidar` 坐标系的
-`cloud_raw` 无法显示，并且 `odom -> imu -> lidar` 链出现 transform
-或 extrapolation 错误。同一配置在 Ubuntu 22.04（Humble）下通常正常。
-
-**原因**
-
-设备点云时间戳通常比里程计时间戳超前约 100 ms。ROS2 Jazzy 的 tf2
-采用严格的时间戳查找；如果 TF 只按里程计频率和里程计时间戳发布，
-就可能找不到覆盖点云时间戳的变换。
-
-**解决方案**
-
-在 `config/control_command.yaml` 中将 `tf_extra_publish_rate` 设为大于
-`0` 的值，例如：
-
-```yaml
-tf_extra_publish_rate: 100  # 0：关闭；大于 0：按指定频率补发 TF
+```bash
+ros2 run tf2_ros tf2_echo imu lidar
+ros2 run tf2_ros tf2_echo odom imu
 ```
 
-该参数会按设定频率、以推进的时间戳持续补发 `odom -> imu` 与
-`imu -> lidar`。Ubuntu 22.04（Humble）下通常保持为 `0` 即可。
+若点云时间戳领先于里程计，需等待覆盖该时刻的真实 TF。持续出现外推错误时，检查点云和里程计的时间基准与延迟。旧参数 `tf_extra_publish_rate` 已停用，驱动不再用上一帧位姿补发未来时间的 TF。
 
 ### 5.15 低性能主机出现 USB `transfer no mem` / `transfer error`
 
@@ -817,8 +806,8 @@ Odin1 的 `cloud_slam` 已在 `odom` 下，`cloud_render` 使用图像时间戳�
 
 - 保留单雷达默认值 `use_host_ros_time: 0`。若 MID-360 时间已对齐主机，可在独立配置中试用 `2`。模式 1 包含 USB 和线程调度延迟。
 - 模式 2 在首个同步样本到达前按零偏移发布。每次重连清空 300 个样本的平滑窗口，尚未发布的队列数据会丢弃。融合端在时间跳变时清空缓存，等两路时间稳定后再配对。用同一段转动时两路 IMU 角速度模长的峰值检查相对延迟，再比较录包首尾的延迟变化。
-- 使用 Odin1 里程计时，保持 `odom → imu → lidar`，将实测的 `lidar → livox_frame` 刚性外参挂到该链上。不要为同一子坐标系配置多个父节点。外部定位接管时，`send_odom_baselink_tf: 0` 会一起关闭 `odom → imu`、`imu → lidar` 和 `odom → camera_0`，需要另行提供外参。重定位模式的 `map → odom` 独立发布。
-- 保持 `tf_extra_publish_rate: 0`，补发的 TF 沿用最近一次位姿，无法替代运动补偿。静止时先比对墙面和棱角，转动时再检查重影。
+- 使用 Odin1 里程计时，保持 `odom → imu → lidar`，将实测的 `lidar → livox_frame` 刚性外参挂到该链上。不要为同一子坐标系配置多个父节点。外部定位接管时，设置 `send_odom_baselink_tf: 0` 和 `send_static_tf: 1` 保留传感器外参。若 URDF 已提供两段固定外参，则设置 `send_static_tf: 0`。旧配置缺少该项时沿用 `send_odom_baselink_tf` 的值。
+- 静止时先比对墙面和棱角，转动时再检查重影。
 
 ### 录包
 

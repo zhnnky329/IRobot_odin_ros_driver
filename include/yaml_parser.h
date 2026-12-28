@@ -122,7 +122,8 @@ private:
         "imu_smooth_frequency",
         "sendodom",
         "send_odom_baselink_tf",
-        "tf_extra_publish_rate",
+        "send_static_tf",
+        "tf_extra_publish_rate",  // Legacy key, ignored with a startup warning.
         "senddtof",
         "cloud_raw_confidence_threshold",
         "dtof_fps",

@@ -22,14 +22,12 @@ DepthImageRos2Node::DepthImageRos2Node(const rclcpp::NodeOptions & options)
     depth_converter_ = std::make_unique<PointCloudToDepthConverter>(camera_params);
     
     cloud_raw_topic_ = this->declare_parameter<std::string>("cloud_raw_topic", "/odin1/cloud_raw");
-    color_compressed_topic_ = this->declare_parameter<std::string>("color_compressed_topic", "/odin1/image/compressed");
     color_raw_topic_ = this->declare_parameter<std::string>("color_raw_topic", "/odin1/image");
     depth_image_topic_ = this->declare_parameter<std::string>("depth_image_topic", "/odin1/depth_img_competetion");
     depth_cloud_topic_ = this->declare_parameter<std::string>("depth_cloud_topic", "/odin1/depth_img_competetion_cloud");
 
     RCLCPP_INFO_STREAM(this->get_logger(), 
                        "\n  cloud_raw_topic: " << cloud_raw_topic_
-                       << "\n  color_compressed_topic: " << color_compressed_topic_
                        << "\n  color_raw_topic: " << color_raw_topic_
                        << "\n  depth_image_topic: " << depth_image_topic_
                        << "\n  depth_cloud_topic: " << depth_cloud_topic_);
@@ -38,15 +36,14 @@ DepthImageRos2Node::DepthImageRos2Node(const rclcpp::NodeOptions & options)
 void DepthImageRos2Node::initialize()
 {
     cloud_sub_.subscribe(this, cloud_raw_topic_);
-    color_compressed_sub_.subscribe(this, color_compressed_topic_);
     color_sub_.subscribe(this, color_raw_topic_);
 
     sync_ = std::make_shared<Sync>(MySyncPolicy(10), cloud_sub_, color_sub_);
     sync_->registerCallback(std::bind(&DepthImageRos2Node::syncCallback, this, 
                                      std::placeholders::_1, std::placeholders::_2));
 
-    it_ = std::make_shared<image_transport::ImageTransport>(shared_from_this());
-    depth_image_pub_ = it_->advertise(depth_image_topic_, 1);
+    depth_image_pub_ = image_transport::create_publisher(
+        this, depth_image_topic_, rclcpp::QoS(1).get_rmw_qos_profile());
     depth_cloud_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(depth_cloud_topic_, 1);
 
     RCLCPP_INFO(this->get_logger(), "DepthImageRos2Node initialized successfully");
@@ -110,7 +107,6 @@ PointCloudToDepthConverter::CameraParams DepthImageRos2Node::loadCameraParams()
 }
 
 void DepthImageRos2Node::syncCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud_msg,
-                                     // const sensor_msgs::msg::CompressedImage::ConstSharedPtr image_msg,
                                      const sensor_msgs::msg::Image::ConstSharedPtr color_msg)
 {
     pcl::PointCloud<pcl::PointXYZ> cloud;
@@ -124,12 +120,11 @@ void DepthImageRos2Node::syncCallback(const sensor_msgs::msg::PointCloud2::Const
     cv::Mat img_raw;
     try
     {
-        // img_raw = cv::imdecode(cv::Mat(image_msg->data), cv::IMREAD_COLOR);
         cv_bridge::CvImageConstPtr cv_ptr = cv_bridge::toCvShare(color_msg, "bgr8");
         img_raw = cv_ptr->image;
         if (img_raw.empty())
         {
-            RCLCPP_WARN(this->get_logger(), "Failed to decode compressed image");
+            RCLCPP_WARN(this->get_logger(), "Empty RGB image");
             return;
         }
     }
@@ -147,7 +142,9 @@ void DepthImageRos2Node::syncCallback(const sensor_msgs::msg::PointCloud2::Const
         return;
     }
 
-    publishDepthImage(result.depth_image, cloud_msg->header);
+    auto image_header = cloud_msg->header;
+    image_header.frame_id = "camera_0";
+    publishDepthImage(result.depth_image, image_header);
     publishDepthCloud(result.colored_cloud, cloud_msg->header);
 }
 

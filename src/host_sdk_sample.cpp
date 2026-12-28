@@ -128,7 +128,7 @@ int g_sendimu = 1;
 int g_senddtof = 1;
 int g_sendodom = 1;
 int g_send_odom_baselink_tf = 0;
-int g_tf_extra_publish_rate = 0;
+int g_send_static_tf = 1;
 
 // SDK IMU smooth sending configuration
 int g_enable_imu_smooth = 0;
@@ -243,19 +243,11 @@ class RosNodeControlImpl : public RosNodeControlInterface {
             return cloud_raw_confidence_threshold;
         }
 
-        void setTfExtraPublishRate(int rate_hz) override {
-            tf_extra_publish_rate = rate_hz;
-        }
-
-        int getTfExtraPublishRate() const override {
-            return tf_extra_publish_rate;
-        }
     private:
         int dtof_subframe_interval_time = 0;
         bool pub_use_host_ros_time = false;
         bool pub_odom_baselink_tf = false;
         int cloud_raw_confidence_threshold = 35;
-        int tf_extra_publish_rate = 0;
     };
     
 static RosNodeControlImpl g_rosNodeControlImpl;
@@ -674,7 +666,6 @@ void clear_all_queues() {
 
 static void StopDeviceWorkers() {
     deviceConnected = false;
-    if (g_ros_object) g_ros_object->stopTfExtraPublishTimer();
     stop_imu_thread();
     clear_all_queues();
     if (dev_status_csv_file) {
@@ -791,7 +782,7 @@ static void HandleLidarData(const lidar_data_t *data)
             printf("empty lidar data type: %x\n", data->type);
             break;
         case LIDAR_DT_RAW_RGB:
-            if (g_sendrgb) {
+            if (g_sendrgb || g_sendrgb_compressed) {
                 g_ros_object->publishRgb((capture_Image_List_t *)&data->stream);
             }
             update_count(&rgb_rx_fps);
@@ -833,6 +824,7 @@ static void HandleLidarData(const lidar_data_t *data)
             update_count(&slam_odom_rx_fps);
             break;
         case LIDAR_DT_DEV_STATUS:
+            if (!g_devstatus_log && !g_show_fps) break;
             dev_info_data = (lidar_device_status_t *)data->stream.imageList[0].pAddr;
 
             pids.push_back(self);
@@ -998,7 +990,7 @@ static void HandleLidarData(const lidar_data_t *data)
             break;
             case LIDAR_DT_SLAM_WIWC:
             {
-                // Always publish WIWC data for real-time extrinsics
+                // Preserve the SDK WIWC diagnostic topic and recording format.
                 g_ros_object->publishWiwc((capture_Image_List_t *)&data->stream);
                 
                 if(g_record_data ) {
@@ -1119,7 +1111,7 @@ static void HandleDeviceEvent(const odin_ros_driver::DeviceEvent& event)
             config_dir.c_str());
 
         std::filesystem::path per_con_log_root_dir;
-        {
+        if (g_devstatus_log || g_save_log) {
             auto connection_time = std::chrono::system_clock::now();
             std::time_t t = std::chrono::system_clock::to_time_t(connection_time);
             std::tm tm{};
@@ -1378,7 +1370,7 @@ static void HandleDeviceEvent(const odin_ros_driver::DeviceEvent& event)
 
         // RGB configuration must be applied after opening the device and before
         // starting or activating streams.
-        if (g_sendrgb) {
+        if (g_sendrgb || g_sendrgb_compressed) {
             lidar_rgb_para_t rgb_para{};
             rgb_para.format = static_cast<lidar_rgb_format_e>(g_rgb_format);
             rgb_para.width = static_cast<uint32_t>(g_rgb_width);
@@ -1477,27 +1469,20 @@ static void HandleDeviceEvent(const odin_ros_driver::DeviceEvent& event)
             return;
         }
         
-        std::string dev_status_csv_file_path_ = per_con_log_root_dir / "dev_status.csv";
-
-        if (dev_status_csv_file) {
-            std::fflush(dev_status_csv_file);
-            fclose(dev_status_csv_file);
-            dev_status_csv_file = nullptr;
-        }
-
-        // Open the file in append mode
-        dev_status_csv_file = fopen(dev_status_csv_file_path_.c_str(), "a");
-        if (!dev_status_csv_file) {
+        if (g_devstatus_log) {
+            dev_status_csv_file = fopen((per_con_log_root_dir / "dev_status.csv").c_str(), "a");
+            if (!dev_status_csv_file) {
                 RCLCPP_ERROR(rclcpp::get_logger("init"), "Failed to open dev_status CSV file");
-        } else {
-            const char* header =
-            "uptime_seconds,package_temp,cpu_temp,center_temp,gpu_temp,npu_temp,dtof_tx_temp,dtof_rx_temp,"
-            "cpu0,cpu1,cpu2,cpu3,cpu4,cpu5,cpu6,cpu7,ram_use(%),"
-            "rgb_configured_odr,rgb_tx_odr,rgb_rx_odr,dtof_configured_odr,dtof_tx_odr,dtof_rx_odr,imu_configured_odr,imu_tx_odr,imu_rx_odr,"
-            "slam_cloud_tx_odr,slam_cloud_rx_odr,slam_odom_tx_odr,slam_odom_rx_odr,slam_odom_highfreq_tx_odr,slam_odom_highfreq_rx_odr,"
-            "host_ram_use(mb)\n";
-            fprintf(dev_status_csv_file, "%s", header);
-            std::fflush(dev_status_csv_file);
+            } else {
+                const char* header =
+                "uptime_seconds,package_temp,cpu_temp,center_temp,gpu_temp,npu_temp,dtof_tx_temp,dtof_rx_temp,"
+                "cpu0,cpu1,cpu2,cpu3,cpu4,cpu5,cpu6,cpu7,ram_use(%),"
+                "rgb_configured_odr,rgb_tx_odr,rgb_rx_odr,dtof_configured_odr,dtof_tx_odr,dtof_rx_odr,imu_configured_odr,imu_tx_odr,imu_rx_odr,"
+                "slam_cloud_tx_odr,slam_cloud_rx_odr,slam_odom_tx_odr,slam_odom_rx_odr,slam_odom_highfreq_tx_odr,slam_odom_highfreq_rx_odr,"
+                "host_ram_use(mb)\n";
+                fprintf(dev_status_csv_file, "%s", header);
+                std::fflush(dev_status_csv_file);
+            }
         }
 
         if (signalRequested || !deviceLifecycle.IsCurrent(event.generation)) return;
@@ -1520,9 +1505,9 @@ static void HandleDeviceEvent(const odin_ros_driver::DeviceEvent& event)
         // 根据配置激活或关闭流类型
             RCLCPP_INFO(rclcpp::get_logger("device_cb"), 
                 "Stream config: RGB=%d, IMU=%d, ODOM=%d, DTOF=%d, CLOUD_SLAM=%d",
-                g_sendrgb, g_sendimu, g_sendodom, g_senddtof, g_sendcloudslam);
+                g_sendrgb || g_sendrgb_compressed, g_sendimu, g_sendodom, g_senddtof, g_sendcloudslam);
         
-        if (g_sendrgb) {
+        if (g_sendrgb || g_sendrgb_compressed) {
             lidar_activate_stream_type(odinDevice, LIDAR_DT_RAW_RGB);
         } else {
             lidar_deactivate_stream_type(odinDevice, LIDAR_DT_RAW_RGB);
@@ -1575,8 +1560,8 @@ static void HandleDeviceEvent(const odin_ros_driver::DeviceEvent& event)
         
         if (signalRequested || !deviceLifecycle.IsCurrent(event.generation)) return;
         if (g_sendimu) start_imu_thread();
-        g_ros_object->startTfExtraPublishTimer();
         if (!deviceLifecycle.MarkReady(event.generation)) return;
+        if (g_send_static_tf) g_ros_object->publishStaticTransforms();
 
         RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Software connection successful in %ld seconds",
                        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - software_connect_start).count());
@@ -1592,7 +1577,7 @@ static void ProcessDeviceEvents() {
     auto event = deviceLifecycle.TakeLatest();
     if (event) {
         retryEvent.reset();
-        // Stop the extra TF timer even while a map transfer owns the SDK lock.
+        // Stop publishers even while a map transfer owns the SDK lock.
         StopDeviceWorkers();
     }
     if (!event && retryEvent && std::chrono::steady_clock::now() >= retryAt) {
@@ -1865,6 +1850,12 @@ int main(int argc, char *argv[])
             return it != keys.end() ? it->second : default_value;
         };
 
+        if (!get_key_value("streamctrl", 1)) {
+            RCLCPP_INFO(node->get_logger(), "streamctrl=0, leaving the device closed");
+            ShutdownDriver();
+            return 0;
+        }
+
         g_sendrgb       = get_key_value("sendrgb", 1);
         g_sendimu       = get_key_value("sendimu", 1);
         g_senddtof      = get_key_value("senddtof", 1);
@@ -1882,11 +1873,15 @@ int main(int argc, char *argv[])
         g_ae_max_exposure_time = g_parser->getAeMaxExposureTime();
         g_sendodom      = get_key_value("sendodom", 1);
         g_send_odom_baselink_tf = get_key_value("send_odom_baselink_tf", 0);
-        g_tf_extra_publish_rate = get_key_value("tf_extra_publish_rate", 0);
+        // Old configurations used one switch for the whole chain.
+        g_send_static_tf = get_key_value("send_static_tf", g_send_odom_baselink_tf);
+        if (get_key_value("tf_extra_publish_rate", 0) > 0) {
+            RCLCPP_WARN(node->get_logger(), "tf_extra_publish_rate is ignored. TF uses measured odometry timestamps only.");
+        }
         g_sendcloudslam = get_key_value("sendcloudslam", 0);
-        g_sendcloudrender = get_key_value("sendcloudrender", 1);
-        g_sendrgb_compressed = get_key_value("sendrgbcompressed", 1);
-        g_sendrgb_undistort = get_key_value("sendrgbundistort", 0);
+        g_sendcloudrender = g_sendrgb && g_senddtof && get_key_value("sendcloudrender", 1);
+        g_sendrgb_compressed = get_key_value("sendrgbcompressed", g_sendrgb);
+        g_sendrgb_undistort = g_sendrgb && get_key_value("sendrgbundistort", 0);
         g_record_data = get_key_value("recorddata", 0);
         g_show_fps = get_key_value("showfps", 0);
         g_devstatus_log = get_key_value("devstatuslog", 0);
@@ -1901,8 +1896,6 @@ int main(int argc, char *argv[])
         if (g_send_odom_baselink_tf) {
             g_rosNodeControlImpl.setSendOdomBaseLinkTF(true);
         }
-
-        g_rosNodeControlImpl.setTfExtraPublishRate(g_tf_extra_publish_rate);
 
         auto get_key_str_value = [&](const std::string& key, const std::string& default_value) -> std::string {
             auto it = keys_w_str_val.find(key);
@@ -1957,7 +1950,7 @@ int main(int argc, char *argv[])
         #endif
         std::strftime(driver_start_time, sizeof(driver_start_time), "%Y%m%d_%H%M%S", &tm);
 
-        if (g_devstatus_log) {
+        if (g_devstatus_log || g_save_log) {
             std::string folder_name = std::string("Driver_") + std::string(driver_start_time);
             log_root_dir_ = std::filesystem::path(log_dir) / folder_name;
             std::filesystem::create_directories(log_root_dir_);

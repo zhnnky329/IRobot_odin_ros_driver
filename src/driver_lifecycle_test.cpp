@@ -1,4 +1,5 @@
 #include "driver_lifecycle.h"
+#include "odin_extrinsics.h"
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -125,6 +126,18 @@ static void TestCalibrationValidation() {
     Require(!odin_ros_driver::ValidateCalibrationFile("/nonexistent/odin_calibration.yaml"), "Missing file was accepted");
 }
 
+static void TestOdinExtrinsics() {
+    auto calibration = MakeCalibration();
+    // A 90 degree rotation catches transposed input and translation-only inversion.
+    calibration["Tcl_0"] = YAML::Load("[0, -1, 0, 0.03, 1, 0, 0, 0.01, 0, 0, 1, -0.01, 0, 0, 0, 1]");
+    const odin_ros_driver::OdinExtrinsics ext(calibration);
+    const Eigen::Vector4d camera_point(1, 0, 0, 1);
+    Require((ext.T_lc * camera_point).isApprox(Eigen::Vector4d(-0.01, -0.97, 0.01, 1)),
+            "Camera TF must invert the row-major lidar-to-camera calibration");
+    Require((ext.T_ic * camera_point).isApprox(Eigen::Vector4d(-0.03663, -0.93553, 0.03174, 1)),
+            "Camera pose must compose the fixed IMU offset with the camera TF");
+}
+
 int main(int argc, char* argv[]) {
     try {
         if (argc > 1) Require(odin_ros_driver::ValidateCalibrationFile(argv[1]), "Runtime calibration was rejected");
@@ -132,6 +145,7 @@ int main(int argc, char* argv[]) {
         TestConcurrentHotplug();
         TestWorkerStop();
         TestCalibrationValidation();
+        TestOdinExtrinsics();
         std::cout << "Driver lifecycle and calibration regression tests passed\n";
         return 0;
     } catch (const std::exception& error) {

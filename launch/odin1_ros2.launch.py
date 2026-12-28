@@ -23,6 +23,8 @@ def driver_nodes(context, default_config):
     # Overlay reads ROS parameters directly. The other nodes read the YAML file.
     with open(config_file or default_config, encoding='utf-8') as config:
         keys = yaml.safe_load(config)['register_keys']
+    if not int(keys.get('sendoverlay', 0)):
+        return nodes
     overlay = {key: value for key, value in keys.items() if key.startswith('overlay_')}
     nodes.append(Node(
         package='odin_ros_driver',

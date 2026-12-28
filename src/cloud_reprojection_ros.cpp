@@ -14,6 +14,7 @@ limitations under the License.
 #include "cloud_reprojection_ros_node.hpp"
 #include "odin_calib_path.h"
 #include "odin_config_path.h"
+#include "odin_extrinsics.h"
 
 #include <fstream>
 #include <sys/stat.h>
@@ -23,17 +24,6 @@ limitations under the License.
     #include <functional>
     #include <yaml-cpp/yaml.h>
     #include <rcpputils/filesystem_helper.hpp>
-
-// Fixed Til (T_imu_lidar): lidar position in imu frame, transforms from lidar to imu
-// TODO: Fill in the actual Til values for your sensor setup
-static Eigen::Matrix4d getFixedTil()
-{
-    Eigen::Matrix4d Til = Eigen::Matrix4d::Identity();
-    Til(0, 3) = -0.02663;
-    Til(1, 3) = 0.03447;
-    Til(2, 3) = 0.02174;
-    return Til;
-}
 
 static bool fileExists(const std::string& filename) {
     struct stat buffer;
@@ -50,16 +40,14 @@ CloudReprojectionRosNode::CloudReprojectionRosNode(const rclcpp::NodeOptions& op
     RCLCPP_INFO_STREAM(this->get_logger(), 
         "\n  cloud_slam_topic: " << cloud_slam_topic_
         << "\n  odometry_topic: " << odometry_topic_
-        << "\n  wiwc_topic: " << wiwc_topic_
         << "\n  reprojected_image_topic: " << reprojected_image_topic_);
 
     cloud_sub_.subscribe(this, cloud_slam_topic_);
     odom_sub_.subscribe(this, odometry_topic_);
-    wiwc_sub_.subscribe(this, wiwc_topic_);
 
-    sync_ = std::make_shared<Sync>(MySyncPolicy(10), cloud_sub_, odom_sub_, wiwc_sub_);
+    sync_ = std::make_shared<Sync>(MySyncPolicy(10), cloud_sub_, odom_sub_);
     sync_->registerCallback(std::bind(&CloudReprojectionRosNode::syncCallback, this, 
-                                       std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                                       std::placeholders::_1, std::placeholders::_2));
 
     reprojected_image_pub_ = image_transport::create_publisher(this, reprojected_image_topic_);
 
@@ -71,12 +59,10 @@ void CloudReprojectionRosNode::loadParameters()
     // Declare and get parameters
     this->declare_parameter<std::string>("cloud_slam_topic", "/odin1/cloud_slam");
     this->declare_parameter<std::string>("odometry_topic", "/odin1/odometry");
-    this->declare_parameter<std::string>("wiwc_topic", "/odin1/wiwc");
     this->declare_parameter<std::string>("reprojected_image_topic", "/odin1/reprojected_image");
 
     cloud_slam_topic_ = this->get_parameter("cloud_slam_topic").as_string();
     odometry_topic_ = this->get_parameter("odometry_topic").as_string();
-    wiwc_topic_ = this->get_parameter("wiwc_topic").as_string();
     reprojected_image_topic_ = this->get_parameter("reprojected_image_topic").as_string();
 
     // Load camera parameters from calib.yaml in the shared runtime dir
@@ -116,30 +102,17 @@ void CloudReprojectionRosNode::loadParameters()
     // Load extrinsic parameters
     CloudReprojector::ExtrinsicParams ext_params;
     try {
-        auto Tcl_vec = calib_config["Tcl_0"].as<std::vector<double>>();
-        
-        if (Tcl_vec.size() == 16)
-        {
-            for (int i = 0; i < 4; ++i)
-                for (int j = 0; j < 4; ++j)
-                    ext_params.Tcl(i, j) = Tcl_vec[i * 4 + j];
-        }
-        else
-        {
-            RCLCPP_ERROR(this->get_logger(), "Tcl_0 has invalid size: %zu (expected 16)", Tcl_vec.size());
-            rclcpp::shutdown();
-            return;
-        }
+        const odin_ros_driver::OdinExtrinsics extrinsics(calib_config);
+        ext_params.Tcl = extrinsics.T_cl;
+        ext_params.Til = extrinsics.T_il;
+        ext_params.Tic = extrinsics.T_ic;
     } catch (const std::exception& e) {
         RCLCPP_ERROR(this->get_logger(), "Failed to parse Tcl_0: %s", e.what());
         rclcpp::shutdown();
         return;
     }
 
-    ext_params.Til = getFixedTil();
-    ext_params.Tic = CloudReprojector::calculateTic(ext_params.Tcl, ext_params.Til);
-
-    RCLCPP_INFO_STREAM(this->get_logger(), "Loaded Tcl (camera to lidar):\n" << ext_params.Tcl);
+    RCLCPP_INFO_STREAM(this->get_logger(), "Loaded Tcl (lidar to camera):\n" << ext_params.Tcl);
     RCLCPP_INFO_STREAM(this->get_logger(), "Fixed Til (lidar to imu):\n" << ext_params.Til);
     RCLCPP_INFO_STREAM(this->get_logger(), "Calculated Tic:\n" << ext_params.Tic);
 
@@ -158,13 +131,8 @@ void CloudReprojectionRosNode::loadParameters()
 
 void CloudReprojectionRosNode::syncCallback(
     const PointCloud2::ConstSharedPtr& cloud_msg,
-    const Odometry::ConstSharedPtr& odom_msg,
-    const Odometry::ConstSharedPtr& wiwc_msg)
+    const Odometry::ConstSharedPtr& odom_msg)
 {
-    // Debug: print that syncCallback is called
-    static int sync_count = 0;
-    // RCLCPP_INFO(this->get_logger(), "=== syncCallback called, count: %d ===", ++sync_count);
-    
     pcl::PointCloud<pcl::PointXYZRGB> cloud_odom;
     pcl::fromROSMsg(*cloud_msg, cloud_odom);
 
@@ -172,45 +140,6 @@ void CloudReprojectionRosNode::syncCallback(
     {
         RCLCPP_WARN(this->get_logger(), "Empty cloud_slam received");
         return;
-    }
-
-    // Extract real-time extrinsics from WIWC message covariance fields
-    // pose.covariance contains T_CL (first 16 values), twist.covariance contains T_IL (first 16 values)
-    Eigen::Matrix4d T_CL = Eigen::Matrix4d::Identity();
-    Eigen::Matrix4d T_IL = Eigen::Matrix4d::Identity();
-    for (int i = 0; i < 16; ++i) {
-        T_CL(i / 4, i % 4) = wiwc_msg->pose.covariance[i];
-        T_IL(i / 4, i % 4) = wiwc_msg->twist.covariance[i];
-    }
-    
-    // Update extrinsics if valid (not identity matrix)
-    bool T_CL_valid = (T_CL - Eigen::Matrix4d::Identity()).norm() > 1e-6;
-    bool T_IL_valid = (T_IL - Eigen::Matrix4d::Identity()).norm() > 1e-6;
-    
-    // // Debug print to compare with host_sdk_sample values
-    // static int print_count = 0;
-    // if (print_count++) {
-    //     // Extract rotation (3x3) and translation (3x1) from T_CL
-    //     Eigen::Matrix3d RCL = T_CL.block<3,3>(0,0);
-    //     Eigen::Vector3d TCL = T_CL.block<3,1>(0,3);
-    //     RCLCPP_INFO_STREAM(this->get_logger(), "=== cloud_reprojection RCL (3x3 rotation from T_CL) ===\n" << RCL);
-    //     RCLCPP_INFO_STREAM(this->get_logger(), "=== cloud_reprojection TCL (3x1 translation from T_CL) ===\n" << TCL.transpose());
-        
-    //     // Extract rotation (3x3) and translation (3x1) from T_IL
-    //     Eigen::Matrix3d RIL = T_IL.block<3,3>(0,0);
-    //     Eigen::Vector3d TIL = T_IL.block<3,1>(0,3);
-    //     RCLCPP_INFO_STREAM(this->get_logger(), "=== cloud_reprojection RIL (3x3 rotation from T_IL) ===\n" << RIL);
-    //     RCLCPP_INFO_STREAM(this->get_logger(), "=== cloud_reprojection TIL (3x1 translation from T_IL) ===\n" << TIL.transpose());
-        
-    //     RCLCPP_INFO(this->get_logger(), "T_CL_valid: %d, T_IL_valid: %d", T_CL_valid, T_IL_valid);
-    //     if (T_CL_valid && T_IL_valid) {
-    //         Eigen::Matrix4d Tic = CloudReprojector::calculateTic(T_CL, T_IL);
-    //         RCLCPP_INFO_STREAM(this->get_logger(), "=== cloud_reprojection calculated Tic ===\n" << Tic);
-    //     }
-    // }
-    
-    if (T_CL_valid && T_IL_valid) {
-        reprojector_->updateExtrinsics(T_CL, T_IL);
     }
 
     CloudReprojector::OdomPose odom_pose;
@@ -229,6 +158,7 @@ void CloudReprojectionRosNode::syncCallback(
     cv::Mat reprojected_img = reprojector_->reprojectCloud(cloud_odom, odom_pose);
 
     auto img_msg = cv_bridge::CvImage(cloud_msg->header, "bgr8", reprojected_img).toImageMsg();
+    img_msg->header.frame_id = "camera_0";
     reprojected_image_pub_.publish(*img_msg);
 }
 

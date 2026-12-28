@@ -8,12 +8,12 @@ register_keys:
   # 2: 用设备采样时间减去平滑后的时钟偏移。首个同步样本到达前偏移为 0
   use_host_ros_time: 0  # 改为0以使用设备时间戳，不进行PTP偏移校正
 
-  streamctrl: 1           # 0: 关闭; 1: 开启
+  streamctrl: 1           # 0: 主驱动不打开设备并退出; 1: 开启
 
-  # 来自设备的原始RGB数据，jpeg格式
+  # 压缩图像独立开关。MJPEG 直接转发，NV12 在主机编码为 JPEG。
   sendrgbcompressed: 1    # 0: 关闭; 1: 开启
 
-  # RGB数据，从设备的原始jpeg数据解码而来，bgr8格式
+  # 解码后的 RGB 图像（bgr8）。关闭相机数据流需同时关闭 sendrgbcompressed。
   # 在主机设备上处理
   sendrgb: 1              # 0: 关闭; 1: 开启
 
@@ -41,11 +41,8 @@ register_keys:
   # 注意：对rviz显示lidar坐标系下的cloud_raw至关重要。
   send_odom_baselink_tf: 1 # 0: 关闭; 1: 开启
 
-  # TF额外补发频率，单位Hz。
-  # 0：关闭，只在收到真实里程计数据时发布。
-  # 大于 0：以指定频率补发odom -> imu和imu -> lidar。
-  # 主要用于解决 ROS2 Jazzy 下点云时间戳领先导致的TF外推错误。
-  tf_extra_publish_rate: 0 # Humble 默认保持关闭
+  # 固定外参 imu -> lidar -> camera_0。由 URDF 发布时关闭，避免重复。
+  send_static_tf: 1       # 0: 关闭; 1: 开启
 
   # 原始dtof数据
   senddtof: 1             # 0: 关闭; 1: 开启
@@ -72,11 +69,11 @@ register_keys:
   # SLAM点云数据
   sendcloudslam: 1        # 0: 关闭; 1: 开启
 
-  # 使用原始点云、RGB图像和设备端calib.yaml处理得到
+  # 使用原始点云、RGB图像和设备端calib.yaml处理得到，依赖 senddtof 和 sendrgb
   # 在主机设备上处理
   sendcloudrender: 1      # 0: 关闭; 1: 开启
 
-  # 深度补全演示，计算资源消耗高。
+  # 深度补全演示，依赖 senddtof 和 sendrgb，计算资源消耗高。
   # 更多信息请参阅readme文档。
   # 在主机设备上处理
   senddepth: 0            # 0: 关闭; 1: 开启
