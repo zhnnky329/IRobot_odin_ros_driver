@@ -36,12 +36,11 @@ register_keys:
   # 里程计数据
   sendodom: 1             # 0: 关闭; 1: 开启
 
-  # 从odom到imu的TF变换。除非确实需要关闭，否则请保持开启。
-  # 注意：该参数名为兼容旧版本保留，实际控制odom -> imu
-  # 注意：对rviz显示lidar坐标系下的cloud_raw至关重要。
+  # 参数名为兼容旧版本保留，控制 odom -> odin1_imu。
+  # RViz 在 odom 下显示 cloud_raw 时需要这段 TF。
   send_odom_baselink_tf: 1 # 0: 关闭; 1: 开启
 
-  # 固定外参 imu -> lidar -> camera_0。由 URDF 发布时关闭，避免重复。
+  # 固定外参 odin1_imu -> odin1_lidar -> camera_0。由 URDF 发布时关闭，避免重复。
   send_static_tf: 1       # 0: 关闭; 1: 开启
 
   # 原始dtof数据

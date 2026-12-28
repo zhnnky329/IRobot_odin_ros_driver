@@ -2,7 +2,7 @@
 
 本仓库为XDU IRobot战队适配哨兵机器人导航使用的版本，非官方原版驱动。主要对官方Odin驱动进行去ROS1处理，保留ROS2 Humble版本。
 
-本次将TF主链调整为 `odom -> imu -> lidar -> camera_0`，其中 `imu -> lidar` 和 `lidar -> camera_0` 改为静态TF，`odom -> imu` 只随里程计发布，重定位成功后再发布 `map -> odom`。同时修正了IMU姿态标记、图像坐标系和部分配置开关，RViz仍默认开启。
+本次将IMU和雷达坐标系改为 `odin1_imu` 和 `odin1_lidar`，话题名不变。TF主链为 `odom -> odin1_imu -> odin1_lidar -> camera_0`，其中后两段为静态TF，第一段随里程计发布。重定位成功后再发布 `map -> odom`。同时修正了IMU姿态标记、图像坐标系和部分配置开关，RViz仍默认开启。
 
 Odin 传感器模块的 ROS2 驱动套件（Manifold Tech Ltd.）
 
@@ -238,8 +238,8 @@ Odin ROS 驱动的内部参数定义在 config/control_command.yaml。下面是�
 | odin1/odometry                 | sendodom             | 里程计（Odom） |
 | odin1/odometry_highfreq        | sendodom             | 高频里程计 |
 | odin1/path                     | showpath             | 里程计轨迹（Path） |
-| tf                             | send_odom_baselink_tf | 发布 `odom -> imu`（需开启 `sendodom`），重定位成功后的 `map -> odom` 独立发布 |
-| tf_static                      | send_static_tf       | 固定外参 `imu -> lidar -> camera_0`，设备就绪后发布，重连时更新 |
+| tf                             | send_odom_baselink_tf | 发布 `odom -> odin1_imu`（需开启 `sendodom`），重定位成功后的 `map -> odom` 独立发布 |
+| tf_static                      | send_static_tf       | 固定外参 `odin1_imu -> odin1_lidar -> camera_0`，设备就绪后发布，重连时更新 |
 | odin1/wiwc                     | —                    | 保留 SDK 外参调试数据，TF 和重投影不依赖该话题 |
 | odin1/overlay_image            | sendoverlay          | 启动图像叠加节点，默认输入为重投影图和去畸变图 |
 | odin1/depth_img_competetion    | senddepth            | 稠密深度图（Demo，计算资源消耗高；需开启 `senddtof` 和 `sendrgb`。请直接订阅该话题而非 echo；其值本身已是深度数据，无需再次转换） |
@@ -571,7 +571,7 @@ Device ready and streams activated
 
 **报错信息**
 ```shell
-[rviz2-3] Warning: TF_OLD_DATA ignoring data from the past for frame imu at time 20.547632 according to authority Authority undetectable
+[rviz2-3] Warning: TF_OLD_DATA ignoring data from the past for frame odin1_imu at time 20.547632 according to authority Authority undetectable
 [rviz2-3] Possible reasons are listed at http://wiki.ros.org/tf/Errors%20explained
 [rviz2-3]          at line 294 in ./src/buffer_core.cpp
 ```
@@ -723,11 +723,11 @@ sudo sysctl -w net.core.wmem_max=33554432
 
 ### 5.14 RViz 点云/TF 无法转换
 
-当 Fixed Frame 设为 `odom` 时，若 `cloud_raw` 无法显示，可先切到 `lidar` 确认点云，再用以下命令分别检查静态外参和里程计：
+当 Fixed Frame 设为 `odom` 时，若 `cloud_raw` 无法显示，可先切到 `odin1_lidar` 确认点云，再用以下命令分别检查静态外参和里程计：
 
 ```bash
-ros2 run tf2_ros tf2_echo imu lidar
-ros2 run tf2_ros tf2_echo odom imu
+ros2 run tf2_ros tf2_echo odin1_imu odin1_lidar
+ros2 run tf2_ros tf2_echo odom odin1_imu
 ```
 
 若点云时间戳领先于里程计，需等待覆盖该时刻的真实 TF。持续出现外推错误时，检查点云和里程计的时间基准与延迟。旧参数 `tf_extra_publish_rate` 已停用，驱动不再用上一帧位姿补发未来时间的 TF。
@@ -798,7 +798,7 @@ echo "options usbcore usbfs_memory_mb=128" | \
 
 | 来源 | 帧时间与逐点时间 |
 |---|---|
-| Odin1 `/odin1/cloud_raw` | `frame_id=lidar`。四路 DTOF 数据且 SDK 返回有效子帧频率时，`offset_time` 为按每 6 行一组估算的相对秒数。点时间（ns）为 `header.stamp` 转纳秒后加 `round(offset_time * 1e9)`。低置信度点被清零，融合前过滤零点。 |
+| Odin1 `/odin1/cloud_raw` | `frame_id=odin1_lidar`。四路 DTOF 数据且 SDK 返回有效子帧频率时，`offset_time` 为按每 6 行一组估算的相对秒数。点时间（ns）为 `header.stamp` 转纳秒后加 `round(offset_time * 1e9)`。低置信度点被清零，融合前过滤零点。 |
 | MID-360 `livox_ros_driver2/CustomMsg` | `timebase` 为首点时间，`points[i].offset_time` 为相对纳秒数，二者直接相加。 |
 | MID-360 `PointCloud2` | [Livox 官方发布代码](https://github.com/Livox-SDK/livox_ros_driver2/blob/master/src/lddc.cpp)将点的完整时间写入 `timestamp`，不再叠加帧头。请核对所用驱动版本和实际字段。 |
 
@@ -806,7 +806,7 @@ Odin1 的 `cloud_slam` 已在 `odom` 下，`cloud_render` 使用图像时间戳�
 
 - 保留单雷达默认值 `use_host_ros_time: 0`。若 MID-360 时间已对齐主机，可在独立配置中试用 `2`。模式 1 包含 USB 和线程调度延迟。
 - 模式 2 在首个同步样本到达前按零偏移发布。每次重连清空 300 个样本的平滑窗口，尚未发布的队列数据会丢弃。融合端在时间跳变时清空缓存，等两路时间稳定后再配对。用同一段转动时两路 IMU 角速度模长的峰值检查相对延迟，再比较录包首尾的延迟变化。
-- 使用 Odin1 里程计时，保持 `odom → imu → lidar`，将实测的 `lidar → livox_frame` 刚性外参挂到该链上。不要为同一子坐标系配置多个父节点。外部定位接管时，设置 `send_odom_baselink_tf: 0` 和 `send_static_tf: 1` 保留传感器外参。若 URDF 已提供两段固定外参，则设置 `send_static_tf: 0`。旧配置缺少该项时沿用 `send_odom_baselink_tf` 的值。
+- 使用 Odin1 里程计时，保持 `odom → odin1_imu → odin1_lidar`，将实测的 `odin1_lidar → livox_frame` 刚性外参挂到该链上。不要为同一子坐标系配置多个父节点。外部定位接管时，设置 `send_odom_baselink_tf: 0` 和 `send_static_tf: 1` 保留传感器外参。若 URDF 已提供两段固定外参，则设置 `send_static_tf: 0`。旧配置缺少该项时沿用 `send_odom_baselink_tf` 的值。
 - 静止时先比对墙面和棱角，转动时再检查重影。
 
 ### 录包

@@ -198,6 +198,9 @@ RosNodeControlInterface* getRosNodeControl();
 
 // Multi-sensor publisher class
 class MultiSensorPublisher {
+    static constexpr char kImuFrame[] = "odin1_imu";
+    static constexpr char kLidarFrame[] = "odin1_lidar";
+
 public:
         MultiSensorPublisher(rclcpp::Node::SharedPtr node)
             : node_(node),cameraposevisual_ {1.0f, 0.0f, 0.0f, 1.0f} {
@@ -245,7 +248,7 @@ public:
     void publishImu(imu_convert_data_t *stream) {
         sensor_msgs::msg::Imu imu_msg;
         imu_msg.header.stamp = make_aligned_stamp(stream->stamp, node_);
-        imu_msg.header.frame_id = "imu";
+        imu_msg.header.frame_id = kImuFrame;
 
         imu_msg.linear_acceleration.y = -1 * stream->accel_x;
         imu_msg.linear_acceleration.x = stream->accel_y;
@@ -473,7 +476,7 @@ void process_pair(const ImageConstPtr &rgb_msg, const PointCloud2ConstPtr &pcd_m
          
         // Create and publish RGB point cloud
         PointCloud2Msg output_msg;
-        output_msg.header.frame_id = "lidar";
+        output_msg.header.frame_id = kLidarFrame;
         output_msg.header.stamp = rgb_msg->header.stamp; // Use original image timestamp
         output_msg.height = 1;
         output_msg.width = valid_point_num;
@@ -524,7 +527,7 @@ void publishIntensityCloud(capture_Image_List_t* stream, int idx)
         auto msg = std::make_shared<sensor_msgs::msg::PointCloud2>();
 
     // Set message header
-    msg->header.frame_id = "lidar";
+    msg->header.frame_id = kLidarFrame;
         msg->header.stamp = make_aligned_stamp(cloud.timestamp, node_);
 
     msg->height = cloud.height;
@@ -637,7 +640,7 @@ void publishIntensityCloud(capture_Image_List_t* stream, int idx)
 void publishGrayUInt8(capture_Image_List_t *stream, int idx) {
     ImageMsg msg;
     msg.header.stamp = make_aligned_stamp(stream->imageList[idx].timestamp, node_);
-    msg.header.frame_id = "lidar";
+    msg.header.frame_id = kLidarFrame;
 
     int width = stream->imageList[idx].width;
     int height = stream->imageList[idx].height;
@@ -1003,7 +1006,7 @@ void publishRgb(capture_Image_List_t *stream) {
             auto msg = nav_msgs::msg::Odometry();
         
             msg.header.frame_id = "odom";
-            msg.child_frame_id = "imu";
+            msg.child_frame_id = kImuFrame;
 
             //RCLCPP_INFO(rclcpp::get_logger("device_cb"), "odom %ld",odom_data->timestamp_ns);
 
@@ -1086,7 +1089,7 @@ void publishRgb(capture_Image_List_t *stream) {
                         geometry_msgs::msg::TransformStamped transformStamped;
                         transformStamped.header.stamp = msg.header.stamp;
                         transformStamped.header.frame_id = "odom";
-                        transformStamped.child_frame_id = "imu";
+                        transformStamped.child_frame_id = kImuFrame;
                         transformStamped.transform.translation.x = msg.pose.pose.position.x;
                         transformStamped.transform.translation.y = msg.pose.pose.position.y;
                         transformStamped.transform.translation.z = msg.pose.pose.position.z;
@@ -1212,8 +1215,8 @@ void publishRgb(capture_Image_List_t *stream) {
             return tf;
         };
         static_tf_broadcaster_->sendTransform(std::vector<geometry_msgs::msg::TransformStamped>{
-            make_tf("imu", "lidar", extrinsics_->T_il),
-            make_tf("lidar", "camera_0", extrinsics_->T_lc)});
+            make_tf(kImuFrame, kLidarFrame, extrinsics_->T_il),
+            make_tf(kLidarFrame, "camera_0", extrinsics_->T_lc)});
     }
 
     void initialize_data_logger(std::string data_dir = "") {
