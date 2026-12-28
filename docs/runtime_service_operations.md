@@ -39,9 +39,11 @@ The driver registers the following services while running. All services return `
 
 driver 运行期间注册以下服务。所有服务返回 `success` (bool) 和 `rc` (int32)。调用前设备必须已连接，否则返回 `rc = -100`。
 
+后台地图传输占用设备时，服务返回 `rc = -2`。等待传输完成后再调用。
+
 ### 2.1 AE/AWB Services / AE/AWB 服务
 
-See `README.md` section `4.6` for `/odin1/get_ae`, `/odin1/get_awb`, `/odin1/set_ae`, `/odin1/set_awb`.
+See `README.md` section `4.6` for `/odin1/set_ae_max_exposure`, `/odin1/get_ae`, `/odin1/get_awb`, `/odin1/set_ae`, `/odin1/set_awb`.
 
 AE/AWB 服务 `/odin1/get_ae`、`/odin1/get_awb`、`/odin1/set_ae`、`/odin1/set_awb` 详见 `README.md` 4.6 节。
 

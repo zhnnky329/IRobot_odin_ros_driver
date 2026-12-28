@@ -20,7 +20,9 @@ Odin1 维基： https://manifoldtechltd.github.io/wiki/Odin1/Cover.html
 
 ## 1. 版本
 
-当前版本：v0.14.3
+当前版本：v0.14.6（IRobot ROS 2 分支，选择性同步[官方 v0.14.3 至 v0.14.6 的改动](https://github.com/manifoldsdk/odin_ros_driver/compare/a592cf2cc...978bae984)）。
+
+本次更新包含 SDK、USB 重连、标定校验、自动曝光上限和录包配置。保留队内 TF 链，未引入 MAVROS、在线切换 SLAM 模式或切图服务。双雷达接入见 [MID-360 联调](#mid360)。
 
 所需设备固件版本：v0.14.0
 
@@ -95,7 +97,7 @@ sudo udevadm trigger
 
 ### 3.2 获取源码
 ```shell
-git clone https://github.com/manifoldsdk/odin_ros_driver.git ros2_ws/src/odin_ros_driver
+git clone https://github.com/zhnnky329/IRobot_odin_ros_driver.git ros2_ws/src/odin_ros_driver
 ```
 注意：
 请将源码克隆到“[ros2_workspace]/src/”目录下，否则可能出现编译错误。
@@ -106,7 +108,10 @@ git clone https://github.com/manifoldsdk/odin_ros_driver.git ros2_ws/src/odin_ro
 
 ```shell
 source /opt/ros/humble/setup.bash
-./script/build_ros2.sh
+cd ros2_ws
+colcon build --symlink-install --packages-select odin_ros_driver
+colcon test --packages-select odin_ros_driver
+colcon test-result --verbose
 ```
 
 ### 3.4 运行
@@ -127,6 +132,14 @@ ROS2 示例启动命令：
 ```shell
 ros2 launch odin_ros_driver odin1_ros2.launch.py
 ```
+
+用 `config_file` 指定整份控制文件，`rviz:=false` 可关闭 RViz。未指定配置时，主驱动、深度和重投影节点优先读取编译时源码目录的配置，源码不可用时读取安装目录。图像叠加节点默认从安装目录加载参数。使用 `--symlink-install` 或显式指定文件可让各节点使用同一份配置。
+
+```shell
+ros2 launch odin_ros_driver odin1_ros2.launch.py config_file:=/absolute/path/control_command.yaml rviz:=false
+```
+
+设备断开后驱动等待重连。读取固件版本失败或标定无效时，驱动会重试初始化。标定先下载到临时目录，校验相机参数和 `Tcl_0` 后再替换运行目录中的 `calib.yaml`。若固件低于驱动代码的版本门槛，驱动会报错退出。退出时若正在保存地图，会等待 SDK 任务结束。
 
 ### 3.5 工作模式
 
@@ -217,13 +230,13 @@ Odin ROS 驱动的内部参数定义在 config/control_command.yaml。下面是�
 |--------------------------------|----------------------|----------|
 | odin1/imu                      | sendimu              | IMU 话题 |
 | odin1/image                    | sendrgb              | RGB 相机图像（由设备端原始 JPEG 解码得到，bgr8 格式） |
-| odin1/image_undistort          | sendrgbundistort     | 去畸变 RGB 图像（基于设备提供的 calib.yaml 处理） |
+| odin1/image/undistorted        | sendrgbundistort     | 去畸变 RGB 图像（基于设备提供的 calib.yaml 处理） |
 | odin1/image/compressed         | sendrgbcompressed    | RGB 压缩图像（设备原始 JPEG 数据） |
 | odin1/cloud_raw                | senddtof             | 原始点云（Raw_Cloud） |
 | odin1/cloud_render             | sendcloudrender      | 渲染点云（由 raw 点云 + rgb 图像 + 设备 calib.yaml 计算得到） |
 | odin1/cloud_slam               | sendcloudslam        | SLAM 点云 |
 | odin1/odometry                 | sendodom             | 里程计（Odom） |
-| odin1/odometry_high            | sendodom             | 高频里程计 |
+| odin1/odometry_highfreq        | sendodom             | 高频里程计 |
 | odin1/path                     | showpath             | 里程计轨迹（Path） |
 | tf                             | sendodom             | TF 树 |
 | odin1/depth_img_competetion    | senddepth            | 稠密深度图（Demo，计算资源消耗高；与 odin1/image_undistort 一一对应。请直接订阅该话题而非 echo；其值本身已是深度数据，无需再次转换） |
@@ -263,7 +276,7 @@ POINT_CLOUD_REGISTER_POINT_STRUCT(ls_ros::Point,
       (float, z, z)
       (uint8_t, intensity, intensity)
       (uint16_t, confidence, confidence)
-      (float offset_time , offset_time)
+      (float, offset_time, offset_time)
 )
 ```
 随后可将 ROS 的 sensor_msgs::PointCloud2 转成 PCL 点云：
@@ -284,9 +297,9 @@ float32 rgb           // RGB 值
 
 | control_command.yaml                         | 详细说明 |
 |---------------------------------------------|----------|
-| use_host_ros_time                             | 时间同步模式：0 - 使用 odin 内部系统时间作为数据时间戳（典型且推荐）；1 - 使用主机 ROS 接收时刻作为时间戳（一般不推荐）；2 - 将 odin1 时间对齐到主机时间（类似 NTP），时间戳为主机时间轴上的“主机接收时刻”。 |
+| use_host_ros_time                             | 0 使用设备时间（默认）。1 使用节点处理数据时的 ROS 时间。2 用设备时间减去平滑后的时钟偏移，映射到主机时间轴。 |
 | strict_usb3.0_check                           | 严格 USB3.0 检查：关闭时，即使连接不满足 USB3.0 也允许连接（仍强烈建议使用 USB3.0）。 |
-| recorddata                                    | 以专有格式录制数据（可导入 MindCloud(TM) 后处理）。注意：会占用大量存储空间，测试数据显示 10 分钟约 9.5G。录制文件（IMU / 图像 / 点云 / Pose / Rotate）中每帧的时间戳与 `use_host_ros_time` 采用相同对齐策略：在 NTP 模式（`use_host_ros_time=1` 或 `2`）下，录制时间戳为 NTP 对齐后的主机时间，而非 odin1 开机时间。 |
+| recorddata                                    | 以专有格式录制数据（可导入 MindCloud(TM) 后处理）。注意：会占用大量存储空间，测试数据显示 10 分钟约 9.5G。录制文件（IMU / 图像 / 点云 / Pose / Rotate）中每帧的时间戳与 `use_host_ros_time` 采用相同对齐策略：模式 1 取主机系统时间，模式 2 应用设备与主机间的平滑偏移。 |
 | devstatuslog                                  | 设备状态记录：保存设备状态（SoC 温度、CPU 使用率、内存、dtof 传感器温度等）以及数据收发速率到 log 目录下的 dev_status.csv。每次启动驱动都会创建新文件。 |
 | showcamerapose                                | 显示相机位姿与视场。 |
 | custom_map_mode                               | 工作模式：0 - 里程计模式（map 与 odom 同位姿）；1 - 建图模式（含回环），支持保存地图；2 - 重定位模式，需要指定地图绝对路径；重定位成功后将输出 map 与 odom 的 TF 关系。 |
@@ -296,7 +309,7 @@ float32 rgb           // RGB 值
 
 ### 4.6 通过 ROS Service 在线调节 AE/AWB
 
-驱动启动后会注册 4 个 ROS Service，允许在不重启 driver 的前提下，从另一个终端动态调节相机的自动曝光（AE）和自动白平衡（AWB）。底层 SDK 调用与驱动主控制路径共享同一把互斥锁，因此可以与正常数据流并发调用。
+驱动启动后会注册 5 个相机 ROS Service，允许在不重启 driver 的前提下，从另一个终端动态调节相机的自动曝光（AE）和自动白平衡（AWB）。底层 SDK 调用与驱动主控制路径共享同一把互斥锁，因此可以与正常数据流并发调用。
 
 **Service 一览**
 
@@ -305,6 +318,7 @@ float32 rgb           // RGB 值
 | `/odin1/get_ae`  | `odin_ros_driver/srv/GetAe`  | 查询当前 AE 状态 |
 | `/odin1/get_awb` | `odin_ros_driver/srv/GetAwb` | 查询当前 AWB 状态 |
 | `/odin1/set_ae`  | `odin_ros_driver/srv/SetAe`  | 设置 AE 模式和手动曝光/增益 |
+| `/odin1/set_ae_max_exposure` | `odin_ros_driver/srv/SetAeMaxExposure` | 设置自动曝光上限（毫秒） |
 | `/odin1/set_awb` | `odin_ros_driver/srv/SetAwb` | 设置 AWB 模式和手动 R/B 增益 |
 
 #### 4.6.1 请求字段、范围与物理含义
@@ -316,6 +330,10 @@ float32 rgb           // RGB 值
 | `mode` | `0`（AUTO）或 `1`（MANUAL） | `0` = 设备自动调 AE，下方参数被忽略<br>`1` = 设备锁 AE 并应用提供的值 |
 | `exposure_time` | `0.0001` ~ `0.033` s（仅手动模式） | 每帧传感器曝光时间。越长越亮但运动模糊增大 |
 | `gain` | `1.0` ~ `64.0`（仅手动模式） | 模拟增益。越大越亮但信噪比越差 |
+
+**`SetAeMaxExposure.Request`**
+
+`max_exposure_ms` 单位为毫秒，最小 5 ms，仅影响自动曝光。缩短曝光可以减轻运动模糊，也会使暗处画面变暗。配置文件的 `ae_max_exposure_time` 在每次连接后生效，默认 `0.0` 跳过下发。运行时服务不会修改 YAML。
 
 **`SetAwb.Request`**
 
@@ -329,7 +347,7 @@ float32 rgb           // RGB 值
 
 #### 4.6.2 响应字段
 
-4 个 Service 都返回 `success` (bool) 与 `rc` (int32)。Get 类还会返回查询到的状态字段。
+5 个相机 Service 都返回 `success` (bool) 与 `rc` (int32)。Get 类还会返回查询到的状态字段。
 
 **`GetAe.Response`**
 
@@ -366,7 +384,7 @@ float32 rgb           // RGB 值
 | `405` | 设备端 `ae_control` 无应答（确认 lydapp 已运行） |
 | `255` (`0xFF`) | ae_control 报未知 opcode |
 | `-1` | SDK 未初始化 |
-| `-2` ~ `-5` | USB 传输异常、超时、应答畸形 |
+| `-2` ~ `-5` | USB 传输异常、超时、应答畸形。后台地图传输占用设备时也会返回 `-2` |
 | `-100` | **driver 还未打开设备，请等设备连接成功** |
 
 #### 4.6.4 调用示例
@@ -382,6 +400,9 @@ ros2 service call /odin1/get_awb odin_ros_driver/srv/GetAwb
 
 # 设置 AE 为自动
 ros2 service call /odin1/set_ae odin_ros_driver/srv/SetAe "{mode: 0}"
+
+# 将自动曝光上限设为 10 毫秒
+ros2 service call /odin1/set_ae_max_exposure odin_ros_driver/srv/SetAeMaxExposure "{max_exposure_ms: 10.0}"
 
 # 设置 AE 为手动，10 毫秒曝光，增益 4.0
 ros2 service call /odin1/set_ae odin_ros_driver/srv/SetAe \
@@ -777,3 +798,37 @@ echo "options usbcore usbfs_memory_mb=128" | \
 5. 是否已尝试第 5 节（FAQ）中的排查方法，结果如何
 
 6. 期望的问题解决时间窗口
+
+<a id="mid360"></a>
+
+## Odin1 与 MID-360 联调
+
+先用两路原始点云和 IMU 录包，验证时间基准与外参。融合节点、双雷达外参和运动补偿需单独实现，本驱动不依赖 Livox SDK。
+
+### 选输入与时间基准
+
+| 来源 | 帧时间与逐点时间 |
+|---|---|
+| Odin1 `/odin1/cloud_raw` | `frame_id=lidar`。四路 DTOF 数据且 SDK 返回有效子帧频率时，`offset_time` 为按每 6 行一组估算的相对秒数。点时间（ns）为 `header.stamp` 转纳秒后加 `round(offset_time * 1e9)`。低置信度点被清零，融合前过滤零点。 |
+| MID-360 `livox_ros_driver2/CustomMsg` | `timebase` 为首点时间，`points[i].offset_time` 为相对纳秒数，二者直接相加。 |
+| MID-360 `PointCloud2` | [Livox 官方发布代码](https://github.com/Livox-SDK/livox_ros_driver2/blob/master/src/lddc.cpp)将点的完整时间写入 `timestamp`，不再叠加帧头。请核对所用驱动版本和实际字段。 |
+
+Odin1 的 `cloud_slam` 已在 `odom` 下，`cloud_render` 使用图像时间戳。逐点去畸变时优先选 `cloud_raw`。如果缺少子帧频率，不能靠全零偏移恢复真实点时间。
+
+- 保留单雷达默认值 `use_host_ros_time: 0`。若 MID-360 时间已对齐主机，可在独立配置中试用 `2`。模式 1 包含 USB 和线程调度延迟。
+- 模式 2 在首个同步样本到达前按零偏移发布。每次重连清空 300 个样本的平滑窗口，尚未发布的队列数据会丢弃。融合端在时间跳变时清空缓存，等两路时间稳定后再配对。用同一段转动时两路 IMU 角速度模长的峰值检查相对延迟，再比较录包首尾的延迟变化。
+- 使用 Odin1 里程计时，保持 `odom → imu → lidar`，将实测的 `lidar → livox_frame` 刚性外参挂到该链上。不要为同一子坐标系配置多个父节点。外部定位接管时，`send_odom_baselink_tf: 0` 会一起关闭 `odom → imu`、`imu → lidar` 和 `odom → camera_0`，需要另行提供外参。重定位模式的 `map → odom` 独立发布。
+- 保持 `tf_extra_publish_rate: 0`，补发的 TF 沿用最近一次位姿，无法替代运动补偿。静止时先比对墙面和棱角，转动时再检查重影。
+
+### 录包
+
+以下命令假设 Livox 使用单一话题。先用 `ros2 topic list -t` 确认实际名称和类型。在两个驱动均已启动的终端环境中运行，使用 Livox 自定义消息时还需加载对应工作区。
+
+```bash
+share=$(ros2 pkg prefix --share odin_ros_driver)
+ros2 bag record --qos-profile-overrides-path "$share/script/rosbag2_qos.yaml" \
+  /odin1/cloud_raw /odin1/imu /odin1/odometry /odin1/wiwc \
+  /livox/lidar /livox/imu /tf /tf_static
+```
+
+录包配置仅覆盖 Odin1 的订阅队列。点云队列深度为 300，内存紧张时可调小。未压缩图像队列限制为 10 帧。只采集几何数据时可在独立配置中关闭 `sendrgb`、`sendrgbcompressed`、`sendcloudrender` 和 `sendcloudslam`，保留 `senddtof`、`sendimu` 和 `sendodom`。

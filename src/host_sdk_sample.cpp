@@ -15,6 +15,10 @@ limitations under the License.
 #include "yaml_parser.h"
 #include "rawCloudRender.h"
 #include "odin_calib_path.h"
+#include "driver_lifecycle.h"
+#include "odin_config_path.h"
+#include <shared_mutex>
+#include <functional>
 #include <filesystem> 
 #include <thread>
 #include <string>
@@ -49,32 +53,35 @@ limitations under the License.
     #include "odin_ros_driver/srv/get_ae.hpp"
     #include "odin_ros_driver/srv/get_awb.hpp"
     #include "odin_ros_driver/srv/set_ae.hpp"
+    #include "odin_ros_driver/srv/set_ae_max_exposure.hpp"
     #include "odin_ros_driver/srv/set_awb.hpp"
     #include "odin_ros_driver/srv/get_device_logs.hpp"
     #include "odin_ros_driver/srv/save_map.hpp"
     #include "odin_ros_driver/srv/reset_algo.hpp"
-#define ros_driver_version "0.14.3"
+#define ros_driver_version "0.14.6-irobot"
 #define required_firmware_version_major 0
 #define required_firmware_version_minor 13
 #define required_firmware_version_patch 0
 
 // Global variable declarations
 static device_handle odinDevice = nullptr;
-static std::atomic<bool> deviceConnected(false);
-static std::atomic<bool> deviceDisconnected(false);  // Device disconnection flag
+static odin_ros_driver::DriverLifecycle deviceLifecycle;
+static std::atomic<bool>& deviceConnected = deviceLifecycle.connected;
+static std::shared_mutex publishMutex;
+static std::atomic<sig_atomic_t> signalRequested{0};
+static_assert(decltype(signalRequested)::is_always_lock_free, "Signal flag must be lock-free");
+static bool sdkInitialized = false;
+static uint64_t deviceGeneration = 0;
+static std::vector<device_handle> deviceHandles;
+static std::vector<std::unique_ptr<uint64_t>> callbackGenerations;
+static std::thread deviceTaskThread;
 static std::mutex device_mutex;                      // Device operation mutex lock
-static std::atomic<bool> g_connection_timeout(false);
 static std::atomic<bool> g_map_transfer_in_progress(false);  // True while a map file transfer is running
-static std::atomic<bool> g_usb_version_error(false);
-static std::atomic<bool> g_shutdown_requested(false);  // Signal handler flag
+static std::atomic<bool> g_shutdown_requested(false);
     std::shared_ptr<MultiSensorPublisher> g_ros_object = nullptr;
 
 int g_log_level = LOG_LEVEL_INFO;
 int g_show_fps = 0;  // FPS display toggle control
-
-// Custom parameter monitoring
-static std::atomic<bool> g_param_monitor_running(false);
-static std::thread g_param_monitor_thread;
 
 // Command file monitoring
 static std::string g_command_file_path = "";
@@ -147,6 +154,7 @@ int g_rgb_width = 1600;   // Image width in pixels
 int g_rgb_height = 1296;  // Image height in pixels
 int g_rgb_fps = 100;      // Frame rate * 10
 
+float g_ae_max_exposure_time = 0.0f;
 std::filesystem::path log_root_dir_;
 int g_custom_map_mode = 0;
 bool g_relocalization_success_msg_printed = false;
@@ -306,92 +314,55 @@ static void stop_imu_thread();
 
 static bool convert_calib_to_cam_in_ex(const std::string& calib_path, const std::filesystem::path& out_path);
 
-// Signal handler for Ctrl+C
+static void StopDeviceWorkers();
+
 static void signal_handler(int signum) {
-    if (signum == SIGINT || signum == SIGTERM) {
-            RCLCPP_INFO(rclcpp::get_logger("signal_handler"), "Received signal %d, shutting down...", signum);
-
-        g_shutdown_requested = true;
-
-        // Stop TF extra publish thread
-        if (g_ros_object) {
-            g_ros_object->stopTfExtraPublishTimer();
-        }
-
-        // Stop IMU dedicated thread
-        stop_imu_thread();
-
-        // Stop custom parameter monitoring thread
-        g_param_monitor_running = false;
-        if (g_param_monitor_thread.joinable()) {
-            g_param_monitor_thread.join();
-        }
-
-        // Close device
-        if (odinDevice) {
-            // Convert calib.yaml to cam_in_ex.txt at program end
-            if (g_ros_object) {
-                const std::filesystem::path out_path = g_ros_object->get_root_dir() / "image" / "cam_in_ex.txt";
-                (void)convert_calib_to_cam_in_ex(calib_file_, out_path);
-
-                    RCLCPP_INFO(rclcpp::get_logger("device_cb"), "pose_index: %d", g_ros_object->get_pose_index());
-                    RCLCPP_INFO(rclcpp::get_logger("device_cb"), "cloud_index: %d", g_ros_object->get_cloud_index());
-                    RCLCPP_INFO(rclcpp::get_logger("device_cb"), "image_index: %d", g_ros_object->get_image_index());
-            }
-
-                RCLCPP_INFO(rclcpp::get_logger("signal_handler"), "Closing device...");
-
-            if (lidar_stop_stream(odinDevice, LIDAR_MODE_SLAM))
-            {
-                    RCLCPP_INFO(rclcpp::get_logger("device_cb"), "lidar_stop_stream failed");
-            }
-            odinDevice = nullptr;
-        }
-
-        // Deinitialize lidar system
-            RCLCPP_INFO(rclcpp::get_logger("signal_handler"), "Deinitializing lidar system...");
-        lidar_system_deinit();
-
-        // Close CSV file
-        if (dev_status_csv_file) {
-            std::fflush(dev_status_csv_file);
-            fclose(dev_status_csv_file);
-            dev_status_csv_file = nullptr;
-        }
-
-        // IMPORTANT: destroy ROS publishers/subscribers BEFORE shutting down
-        // the ROS context. Otherwise the global g_ros_object (a shared_ptr)
-        // is destroyed by static finalizers AFTER rclcpp::shutdown(), which
-        // triggers a flood of "Failed to delete datawriter" /
-        // "Error in destruction of rcl publisher handle: cannot publish data".
-        // Mirrors the clean-exit ordering at the end of main().
-        // 必须在关闭 ROS 上下文之前先析构 publisher/subscriber。否则全局
-        // g_ros_object（shared_ptr）会在 rclcpp::shutdown() 之后由静态析构器
-        // 销毁，rmw 层会刷出大量 "Failed to delete datawriter" /
-        // "Error in destruction of rcl publisher handle" 噪声。此处与 main()
-        // 末尾的正常退出顺序保持一致。
-            if (g_ros_object) {
-                g_ros_object.reset();
-            }
-            rclcpp::shutdown();
-
-        exit(0);
-    }
+    signalRequested = signum;
 }
 
-// Custom parameter monitoring function
-// Note: Map transfer is now triggered directly in process_command_file() when save_map=1 is set,
-// so this monitor no longer needs to detect state changes. It's kept for potential future use
-// or for monitoring other parameters.
-static void custom_parameter_monitor() {
-    while (g_param_monitor_running && deviceConnected) {
-        // Currently no active monitoring needed since map transfer is triggered directly
-        // in process_command_file() when save_map=1 is set.
-        // This loop is kept for potential future parameter monitoring needs.
-        
-        // Sleep for 1 second (1Hz)
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+static void ShutdownDriver() {
+    const bool wasConnected = deviceConnected.load();
+    g_shutdown_requested = true;
+    deviceLifecycle.Stop();
+    RCLCPP_INFO(rclcpp::get_logger("shutdown"), "Shutting down driver (signal=%d)", signalRequested.load());
+    StopDeviceWorkers();
+    if (deviceTaskThread.joinable()) deviceTaskThread.join();
+
+    if (odinDevice) {
+        if (g_record_data && g_ros_object) {
+            const auto out_path = g_ros_object->get_root_dir() / "image" / "cam_in_ex.txt";
+            convert_calib_to_cam_in_ex(calib_file_, out_path);
+        }
+        if (wasConnected) lidar_stop_stream(odinDevice, LIDAR_MODE_SLAM);
+        lidar_unregister_stream_callback(odinDevice);
     }
+
+    // Keep callback contexts alive until the SDK has stopped its dispatch threads.
+    if (sdkInitialized) {
+        lidar_system_deinit();
+        for (auto handle : deviceHandles) lidar_destory_device(handle);
+    }
+    odinDevice = nullptr;
+    callbackGenerations.clear();
+    deviceHandles.clear();
+    g_renderer.reset();
+    g_ros_object.reset();
+    rclcpp::shutdown();
+}
+
+static void StartDeviceTask(std::function<void(device_handle)> task) {
+    const auto handle = odinDevice;
+    const auto generation = deviceGeneration;
+    if (deviceTaskThread.joinable()) deviceTaskThread.join();
+    deviceTaskThread = std::thread([task = std::move(task), handle, generation]() {
+        std::lock_guard<std::mutex> lock(device_mutex);
+        try {
+            if (!g_shutdown_requested && deviceLifecycle.IsCurrent(generation) && deviceConnected) task(handle);
+        } catch (const std::exception& error) {
+            RCLCPP_ERROR(rclcpp::get_logger("device_task"), "Device task failed: %s", error.what());
+        }
+        g_map_transfer_in_progress = false;
+    });
 }
 
 // Process command from file
@@ -400,6 +371,9 @@ static void process_command_file() {
         return;
     }
     
+    std::unique_lock<std::mutex> deviceLock(device_mutex, std::try_to_lock);
+    if (!deviceLock.owns_lock()) return;
+
     std::ifstream file(g_command_file_path);
     if (!file.is_open()) {
         return;
@@ -473,11 +447,9 @@ static void process_command_file() {
                         // All the orchestration (trigger -> poll -> fetch) is now handled inside
                         // the SDK's lidar_save_map() one-shot API, so this side just blocks on it
                         // and reports the final outcome.
-                        std::thread([map_dir, map_name]() {
+                        StartDeviceTask([map_dir, map_name](device_handle handle) {
                             // 0 = use SDK default generation timeout (120s).
-                            int ret = lidar_save_map(odinDevice, map_dir.c_str(), map_name.c_str(), 0);
-                            // Always clear the in-progress flag when this thread exits
-                            g_map_transfer_in_progress.store(false);
+                            int ret = lidar_save_map(handle, map_dir.c_str(), map_name.c_str(), 0);
                             
                             if (ret == 0) {
                                     RCLCPP_INFO(rclcpp::get_logger("map_transfer"), "Map transfer completed: %s/%s", map_dir.c_str(), map_name.c_str());
@@ -486,7 +458,7 @@ static void process_command_file() {
                             } else {
                                     RCLCPP_WARN(rclcpp::get_logger("map_transfer"), "Map transfer failed, error code: %d", ret);
                             }
-                        }).detach();
+                        });
                     }
                     return;  // save_map=1 handled, skip the generic set path below
                 }
@@ -532,11 +504,13 @@ static void process_command_file() {
 
 // detect USB3.0
 bool isUsb3OrHigher(const std::string& vendorId, const std::string& productId) {
+    if (!g_strict_usb3_0_check) return true;
     std::string command = "lsusb -d " + vendorId + ":" + productId + " -v | grep 'bcdUSB'";
     
     std::array<char, 128> buffer;
     std::string result;
-    std::unique_ptr<FILE, decltype(&pclose)> pipe(popen(command.c_str(), "r"), pclose);
+    auto close_pipe = [](FILE* stream) { pclose(stream); };
+    std::unique_ptr<FILE, decltype(close_pipe)> pipe(popen(command.c_str(), "r"), close_pipe);
     if (!pipe) {
         throw std::runtime_error("popen() failed!");
     }
@@ -560,49 +534,9 @@ bool isUsb3OrHigher(const std::string& vendorId, const std::string& productId) {
     float version = std::stof(versionStr);
     
         RCLCPP_INFO(rclcpp::get_logger("usb_check"), "Detected USB version: %.1f", version);
-    if (!g_strict_usb3_0_check) {
-            RCLCPP_INFO(rclcpp::get_logger("usb_check"), "Strict USB3.0 check disabled");
-        return true;
-    }
     return version >= 3.0;
 }
 
-bool isUsbDevicePresent(const std::string& vendorId, const std::string& productId) {
-    std::ifstream devicesList("/sys/bus/usb/devices");
-    if (devicesList.is_open()) {
-        std::string line;
-        while (std::getline(devicesList, line)) {
-            if (line.find('.') != std::string::npos) continue;
-            if (line.empty()) continue;
-            
-            std::string vendorPath = "/sys/bus/usb/devices/" + line + "/idVendor";
-            std::ifstream vendorFile(vendorPath);
-            if (vendorFile.is_open()) {
-                std::string vendorContent;
-                if (std::getline(vendorFile, vendorContent)) {
-                    vendorContent.erase(vendorContent.find_last_not_of(" \n\r\t") + 1);
-                    
-                    std::string productPath = "/sys/bus/usb/devices/" + line + "/idProduct";
-                    std::ifstream productFile(productPath);
-                    if (productFile.is_open()) {
-                        std::string productContent;
-                        if (std::getline(productFile, productContent)) {
-                            productContent.erase(productContent.find_last_not_of(" \n\r\t") + 1);
-                            
-                            if (vendorContent == vendorId && productContent == productId) {
-                                return true;
-                            }
-                        }
-                        productFile.close();
-                    }
-                }
-                vendorFile.close();
-            }
-        }
-        devicesList.close();
-    }
-    return false;
-}
 // Convert calib.yaml to cam_in_ex.txt
 static bool convert_calib_to_cam_in_ex(const std::string& calib_path, const std::filesystem::path& out_path) {
     try {
@@ -713,29 +647,17 @@ std::string get_package_share_path(const std::string& package_name) {
     }
 }
 
-std::string get_package_source_directory() {
-    // 获取当前源文件的绝对路径
-    std::filesystem::path current_file(__FILE__);
-    
-    // 回溯到包根目录（包含package.xml的目录）
-    auto path = current_file.parent_path();
-    while (!path.empty() && !std::filesystem::exists(path / "package.xml")) {
-        path = path.parent_path();
-    }
-    
-    if (path.empty()) {
-        throw std::runtime_error("Failed to locate package root directory");
-    }
-    
-    return path.string();
-}
-
-std::string get_package_path(const std::string& package_name) {
-        return ament_index_cpp::get_package_share_directory(package_name);
-}
-
 // Clear all queues
 void clear_all_queues() {
+    std::unique_lock<std::shared_mutex> publishLock(publishMutex);
+    if (g_ros_object) g_ros_object->ClearPendingData();
+    // Each boot has a new device clock. Do not average offsets across connections.
+    g_ptp_delay_buf.clear();
+    g_ptp_offset_buf.clear();
+    g_ptp_delay_smooth = 0.0;
+    g_ptp_offset_smooth = 0.0;
+    g_relocalization_success_msg_printed = false;
+
     // Reset state variables
     g_latest_bgr.reset();
     g_latest_rgb_timestamp = 0;
@@ -748,6 +670,24 @@ void clear_all_queues() {
             g_imu_queue.pop();
         }
     }
+}
+
+static void StopDeviceWorkers() {
+    deviceConnected = false;
+    if (g_ros_object) g_ros_object->stopTfExtraPublishTimer();
+    stop_imu_thread();
+    clear_all_queues();
+    if (dev_status_csv_file) {
+        std::fflush(dev_status_csv_file);
+        fclose(dev_status_csv_file);
+        dev_status_csv_file = nullptr;
+    }
+}
+
+static void ReportPublishFailure(uint32_t dataType, const std::exception& error) {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    RCLCPP_ERROR_THROTTLE(rclcpp::get_logger("data_callback"), clock, 2000,
+                             "Dropping frame after processing/publish failure (type=0x%x): %s", dataType, error.what());
 }
 
 // IMU dedicated processing thread routine
@@ -784,8 +724,15 @@ static void imu_thread_routine()
             lock.unlock();
             
             // Publish IMU data
-            if (g_ros_object && g_sendimu) {
-                g_ros_object->publishImu(&imu_data);
+            {
+                std::shared_lock<std::shared_mutex> publishLock(publishMutex);
+                if (deviceConnected && !signalRequested && !g_shutdown_requested && g_ros_object && g_sendimu) {
+                    try {
+                        g_ros_object->publishImu(&imu_data);
+                    } catch (const std::exception& error) {
+                        ReportPublishFailure(LIDAR_DT_RAW_IMU, error);
+                    }
+                }
             }
             
             lock.lock();
@@ -813,8 +760,7 @@ static void start_imu_thread()
 static void stop_imu_thread()
 {
     if (g_imu_thread_running) {
-        g_imu_thread_running = false;
-        g_imu_queue_cv.notify_all();
+        odin_ros_driver::StopWorker(g_imu_thread_running, g_imu_queue_mutex, g_imu_queue_cv);
         if (g_imu_thread.joinable()) {
             g_imu_thread.join();
         }
@@ -830,23 +776,8 @@ static void stop_imu_thread()
 }
 
 // Lidar data callback
-static void lidar_data_callback(const lidar_data_t *data, void *user_data)
+static void HandleLidarData(const lidar_data_t *data)
 {
-    // If device is not connected, ignore all data
-    if (!deviceConnected) {
-        return;
-    }
-    
-    // Check g_ros_object before using it
-    if (!g_ros_object) {
-        return;
-    }
-    
-    device_handle *dev_handle = static_cast<device_handle *>(user_data);
-    if(!dev_handle || !data) {
-        printf("Invalid device handle or data.\n");
-        return;
-    }
     imu_convert_data_t *imudata = nullptr;
     lidar_device_status_t *dev_info_data;
     
@@ -1120,35 +1051,52 @@ static void lidar_data_callback(const lidar_data_t *data, void *user_data)
     }
 }
 
-static void lidar_device_callback(const lidar_device_info_t* device, bool attach)
+static void lidar_data_callback(const lidar_data_t* data, void* userData) {
+    if (!deviceConnected || signalRequested || g_shutdown_requested) return;
+    std::shared_lock<std::shared_mutex> lock(publishMutex);
+    const auto* generation = static_cast<const uint64_t*>(userData);
+    if (!deviceConnected || signalRequested || g_shutdown_requested || !data || !generation
+        || !deviceLifecycle.IsCurrent(*generation)) return;
+    try {
+        HandleLidarData(data);
+    } catch (const std::exception& error) {
+        ReportPublishFailure(data->type, error);
+    }
+}
+
+static void lidar_device_callback(const lidar_device_info_t* device, bool attach) {
+    if (!device || signalRequested || g_shutdown_requested) return;
+    deviceLifecycle.Submit(*device, attach);
+}
+
+static void HandleDeviceEvent(const odin_ros_driver::DeviceEvent& event)
 {
+    auto deviceInfo = event.deviceInfo;
+    auto* device = &deviceInfo;
+    const bool attach = event.attach;
     int type = LIDAR_MODE_SLAM;
     // int type = LIDAR_MODE_RAW;
-    static std::chrono::steady_clock::time_point software_connect_start; 
-    static bool software_connect_timing = false; 
-    
-    if(attach == true) {
+    if (attach) {
             RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Hardware connected, starting software connection...");
         if (!isUsb3OrHigher(TARGET_VENDOR, TARGET_PRODUCT)) {
-                RCLCPP_FATAL(rclcpp::get_logger("device_cb"), 
-                            "Device connected to USB 2.0 port. This device requires USB 3.0 or higher. Exiting program.");
+                RCLCPP_ERROR(rclcpp::get_logger("device_cb"),
+                            "USB 3.0 or higher is required; waiting for a compatible connection.");
 
-            g_usb_version_error = true;
-            system("pkill -f rviz");
-            exit(1);
             return;
         }
 
-        software_connect_start = std::chrono::steady_clock::now();
-        software_connect_timing = true;
-        
-        if (odinDevice) {
+        const auto software_connect_start = std::chrono::steady_clock::now();
+        const bool reuseHandle = odinDevice && deviceGeneration == event.generation;
+        deviceGeneration = event.generation;
+        if (!reuseHandle) {
+            if (odinDevice) lidar_unregister_stream_callback(odinDevice);
             odinDevice = nullptr;
-        }
-        
-        if (lidar_create_device(const_cast<lidar_device_info_t*>(device), &odinDevice)) {
-                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Create device failed");
-            return;
+            if (lidar_create_device(device, &odinDevice)) {
+                    RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Create device failed");
+                return;
+            }
+            deviceHandles.push_back(odinDevice);
+            callbackGenerations.push_back(std::make_unique<uint64_t>(event.generation));
         }
 	const std::string package_name = "odin_ros_driver";
 	std::string config_dir = "";
@@ -1201,25 +1149,21 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         auto now = std::chrono::steady_clock::now();
         auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - software_connect_start);
         if (elapsed.count() >= 60) {
-                RCLCPP_FATAL(rclcpp::get_logger("device_cb"), 
-                            "Software connection timed out after 60 seconds. Exiting program.");
+                RCLCPP_ERROR(rclcpp::get_logger("device_cb"),
+                            "Software connection timed out after 60 seconds; connection will be retried.");
             
             if (odinDevice) {
                 lidar_close_device(odinDevice);
-                lidar_destory_device(odinDevice);
-                odinDevice = nullptr;
+                lidar_unregister_stream_callback(odinDevice);
             }
             
-            g_connection_timeout = true;
             return;
         }
         
         lidar_fireware_version_t version;
         if(lidar_get_version(odinDevice,&version)) {
                 RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to get device firmware version, potential incompatible, please upgrade device firmware and retry.");
-            system("pkill -f rviz");
-            system("pkill -f host_sdk_sample");
-            exit(1);
+            return;
         }
         else {
                 RCLCPP_INFO(rclcpp::get_logger(__func__), "ros_driver_version:%s, recommended_firmware_version:%d.%d.%d", ros_driver_version, required_firmware_version_major, required_firmware_version_minor, required_firmware_version_patch);
@@ -1242,18 +1186,16 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
                     version.soc_version.patch <  required_firmware_version_patch);
             if (soc_version_too_low) {
                     RCLCPP_ERROR(rclcpp::get_logger(__func__),"The soc version is too low, please upgrade the device firmware to at least %d.%d.%d\n",required_firmware_version_major,required_firmware_version_minor,required_firmware_version_patch);
-                system("pkill -f rviz");
-                system("pkill -f host_sdk_sample");
-                exit(1);
+                g_shutdown_requested = true;
+                return;
             }
         }
 
         if (g_save_log) {
-            if (lidar_enable_encrypted_device_log(const_cast<lidar_device_info_t*>(device), per_con_log_root_dir.c_str())) {
+            if (lidar_enable_encrypted_device_log(device, per_con_log_root_dir.c_str())) {
                     RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Enable log failed");
                 lidar_close_device(odinDevice);
-                lidar_destory_device(odinDevice);
-                odinDevice = nullptr;
+                lidar_unregister_stream_callback(odinDevice);
                 return;
             }
 
@@ -1262,6 +1204,10 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
                 RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Encrypted device log disabled via configuration");
         }
 
+        if (signalRequested || g_shutdown_requested || !deviceLifecycle.IsCurrent(event.generation)) return;
+
+        lidar_device_initial_state_e currentState;
+        if (lidar_get_device_state(&currentState) == 0) deviceInfo.initial_state = currentState;
         bool need_open_device = true;
         bool get_calib_file = true;
         switch (device->initial_state) {
@@ -1273,9 +1219,13 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
                     RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Device state: initialized, skip opening device");
                 break;
             case LIDAR_DEVICE_STREAMING:
-                    RCLCPP_WARN(rclcpp::get_logger("device_cb"), "Device state: streaming, this should not happen, exitting...");
-                system("pkill -f rviz");
-                exit(1);
+                need_open_device = false;
+                get_calib_file = false;
+                    RCLCPP_WARN(rclcpp::get_logger("device_cb"), "Device is still streaming after reconnect; stopping streams before reconfiguration");
+                if (lidar_stop_stream(odinDevice, type) != 0) {
+                        RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to stop existing streams; connection will be retried");
+                    return;
+                }
                 break;
             case LIDAR_DEVICE_STREAM_STOPPED:
                 need_open_device = false;
@@ -1290,14 +1240,13 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         if (need_open_device) {
             if (lidar_open_device(odinDevice)) {
                     RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Open device failed");
-                lidar_destory_device(odinDevice);
-                odinDevice = nullptr;
+                lidar_unregister_stream_callback(odinDevice);
                 return;
             }
         }
         
         // Primary calib storage: writable runtime dir (~/.ros/odin_ros_driver by default),
-        // independent of the source/install tree so it works for both ROS1 and ROS2.
+        // independent of the source/install tree.
         std::string calib_runtime_dir = odin_ros_driver::GetOdinRuntimeDir();
         std::error_code ec_mkdir;
         std::filesystem::create_directories(calib_runtime_dir, ec_mkdir);
@@ -1306,15 +1255,26 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         calib_file_ = calib_config;
         // Also fetch when the calib file is missing at the target path, so a resume
         // (STREAM_STOPPED) on a fresh runtime dir still produces calib.yaml.
-        bool need_calib_file = get_calib_file || !std::filesystem::exists(calib_config);
+        bool need_calib_file = get_calib_file || !odin_ros_driver::ValidateCalibrationFile(calib_config);
         if (need_calib_file) {
-            if (lidar_get_calib_file(odinDevice, calib_runtime_dir.c_str())) {
-                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to get calibration file");
+            const auto downloadDir = std::filesystem::path(calib_runtime_dir) / ("calib_download_" + std::to_string(getpid()) + "_" + std::to_string(event.generation));
+            std::filesystem::create_directories(downloadDir);
+            const auto downloadedCalib = downloadDir / "calib.yaml";
+            const int downloadResult = lidar_get_calib_file(odinDevice, downloadDir.c_str());
+            const bool cancelled = signalRequested || !deviceLifecycle.IsCurrent(event.generation);
+            if (cancelled || downloadResult != 0 || !odin_ros_driver::ValidateCalibrationFile(downloadedCalib.string())) {
+                std::error_code ignored;
+                std::filesystem::remove(downloadedCalib, ignored);
+                std::filesystem::remove(downloadDir, ignored);
+                if (cancelled) return;
+                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Calibration download or validation failed");
                 lidar_close_device(odinDevice);
-                lidar_destory_device(odinDevice);
-                odinDevice = nullptr;
+                lidar_unregister_stream_callback(odinDevice);
                 return;
             }
+
+            std::filesystem::rename(downloadedCalib, calib_config);
+            std::filesystem::remove(downloadDir);
 
             // Print the primary save path
             RCLCPP_INFO(
@@ -1351,7 +1311,7 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         }
         
         // Push device identity / version into the binary data logger's info.txt.
-        // SN is parsed from the first comment line of calib.yaml (e.g. "# O1-P010100043").
+        // Prefer the SDK callback serial, falling back to the calibration comment.
         // No-op when recorddata=0 (logger not initialized).
         if (g_ros_object) {
             char fw_buf[48];
@@ -1364,8 +1324,9 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
                           version.slam_version.major,
                           version.slam_version.minor,
                           version.slam_version.patch);
-            std::string sn;
-            if (std::filesystem::exists(calib_config)) {
+            const auto* serial = reinterpret_cast<const char*>(device->serial);
+            std::string sn(serial, strnlen(serial, sizeof(device->serial)));
+            if (sn.empty() && std::filesystem::exists(calib_config)) {
                 std::ifstream calib_in(calib_config);
                 std::string first_line;
                 if (calib_in.is_open() && std::getline(calib_in, first_line)) {
@@ -1380,17 +1341,14 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             g_ros_object->update_data_logger_info(sn, fw_buf, algo_buf);
         }
 
-        if (std::filesystem::exists(calib_config)) {
+        if (signalRequested || !deviceLifecycle.IsCurrent(event.generation)) return;
+        if (g_sendcloudrender) {
             g_renderer = std::make_shared<rawCloudRender>();
-            if (g_renderer->init(calib_config)) {
-                    RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Point cloud renderer initialized");
-            } else {
-                    RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to initialize point cloud renderer");
-                }
-        } else {
-                    RCLCPP_WARN(rclcpp::get_logger("device_cb"), "Renderer config file not found: %s", calib_config.c_str());
+            if (!g_renderer->init(calib_config)) {
+                RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to initialize point cloud renderer");
+                return;
+            }
         }
-        
 
         // Set DTOF sensor frame rate based on configuration
         // Supported values: 100 (10fps) or 145 (14.5fps)
@@ -1442,10 +1400,11 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         if (lidar_set_mode(odinDevice, type)) {
                 RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Set mode failed");
             lidar_close_device(odinDevice);
-            lidar_destory_device(odinDevice);
-            odinDevice = nullptr;
+            lidar_unregister_stream_callback(odinDevice);
             return;
         }
+
+        if (signalRequested || !deviceLifecycle.IsCurrent(event.generation)) return;
 
         // Apply custom parameters after setting mode
         if (g_parser && !g_parser->applyCustomParameters(odinDevice)) {
@@ -1477,8 +1436,7 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             } else {
                     RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Relocalization map path set fail");
                 lidar_close_device(odinDevice);
-                lidar_destory_device(odinDevice);
-                odinDevice = nullptr;
+                lidar_unregister_stream_callback(odinDevice);
                 return;
             }
         }
@@ -1510,13 +1468,12 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
  
         lidar_data_callback_info_t data_callback_info;
         data_callback_info.data_callback = lidar_data_callback;
-        data_callback_info.user_data = &odinDevice;
+        data_callback_info.user_data = callbackGenerations.back().get();
 
         if (lidar_register_stream_callback(odinDevice, data_callback_info)) {
                 RCLCPP_ERROR(rclcpp::get_logger("device"), "Register callback failed");
             lidar_close_device(odinDevice);
-            lidar_destory_device(odinDevice);
-            odinDevice = nullptr;
+            lidar_unregister_stream_callback(odinDevice);
             return;
         }
         
@@ -1543,19 +1500,23 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             std::fflush(dev_status_csv_file);
         }
 
+        if (signalRequested || !deviceLifecycle.IsCurrent(event.generation)) return;
+        if (g_ros_object->loadCameraParams(calib_config) != 0) {
+            RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Failed to load camera calibration before streaming");
+            return;
+        }
+        if (g_sendrgb_undistort) g_ros_object->buildUndistortMap();
+
         uint32_t dtof_subframe_odr = 0;
         if (lidar_start_stream(odinDevice, type, dtof_subframe_odr)) {
                 RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Start stream failed");
             lidar_close_device(odinDevice);
-            lidar_destory_device(odinDevice);
-            odinDevice = nullptr;
+            lidar_unregister_stream_callback(odinDevice);
             return;
         }
         
-        if (dtof_subframe_odr > 0) {
-            g_rosNodeControlImpl.setDtofSubframeODR(dtof_subframe_odr);
-        }
-        
+        g_rosNodeControlImpl.setDtofSubframeODR(dtof_subframe_odr);
+
         // 根据配置激活或关闭流类型
             RCLCPP_INFO(rclcpp::get_logger("device_cb"), 
                 "Stream config: RGB=%d, IMU=%d, ODOM=%d, DTOF=%d, CLOUD_SLAM=%d",
@@ -1587,6 +1548,13 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             lidar_deactivate_stream_type(odinDevice, LIDAR_DT_SLAM_CLOUD);
         }
 
+        if (std::isfinite(g_ae_max_exposure_time) && g_ae_max_exposure_time >= 5.0f) {
+            int rc = lidar_set_ae_max_exposure_time(odinDevice, g_ae_max_exposure_time);
+            if (rc) RCLCPP_WARN(rclcpp::get_logger("device_cb"), "AE max exposure failed (rc=%d)", rc);
+        } else if (g_ae_max_exposure_time != 0.0f) {
+            RCLCPP_WARN(rclcpp::get_logger("device_cb"), "Invalid ae_max_exposure_time, expected 0 or at least 5 ms");
+        }
+
         if (g_custom_map_mode == 1) {
             int save_map_init_value = 0;
             int result = lidar_set_custom_parameter(
@@ -1602,75 +1570,67 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
             }
         }
         
-        software_connect_timing = false;
-        deviceConnected = true;
-        deviceDisconnected = false;
+        RCLCPP_INFO(rclcpp::get_logger("device_cb"),
+                    "Command interface ready. Use: echo 'set save_map 1' > %s", g_command_file_path.c_str());
         
-        // Start IMU dedicated thread
-        start_imu_thread();
-        
-        // Start custom parameter monitoring thread
-        // 先确保之前的线程已经结束，避免 terminate called without an active exception
-        if (g_param_monitor_thread.joinable()) {
-            g_param_monitor_running = false;
-            g_param_monitor_thread.join();
-        }
-        g_param_monitor_running = true;
-        g_param_monitor_thread = std::thread(custom_parameter_monitor);
+        if (signalRequested || !deviceLifecycle.IsCurrent(event.generation)) return;
+        if (g_sendimu) start_imu_thread();
+        g_ros_object->startTfExtraPublishTimer();
+        if (!deviceLifecycle.MarkReady(event.generation)) return;
 
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"),
-                       "Command interface ready. Use: echo 'set save_map 1' > %s", g_command_file_path.c_str());
-        
-        if (std::filesystem::exists(calib_config)) {
-            RCLCPP_INFO(
-                rclcpp::get_logger("device_cb"),
-                "========== [CALIB] READ <- %s ==========",
-                calib_config.c_str());
-            bool load_status = g_ros_object->loadCameraParams(calib_config);
-            if (g_sendrgb_undistort && load_status == 0) {
-                g_ros_object->buildUndistortMap();
-            }
-        } else {
-            RCLCPP_WARN(
-                rclcpp::get_logger("device_cb"),
-                "========== [CALIB] NOT FOUND <- %s (skip camera params load) ==========",
-                calib_config.c_str());
-        }
-
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Software connection successful in %ld seconds", 
+        RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Software connection successful in %ld seconds",
                        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - software_connect_start).count());
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Device ready and streams activated");
+        RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Device ready and streams activated");
     } else {
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Device detaching...");
-
-        deviceConnected = false;
-        deviceDisconnected = true;
-        
-        // Stop IMU dedicated thread
-        stop_imu_thread();
-        
-        // Stop custom parameter monitoring thread
-        g_param_monitor_running = false;
-        if (g_param_monitor_thread.joinable()) {
-            g_param_monitor_thread.join();
-        }
-
-
-        clear_all_queues();
-
-        if (dev_status_csv_file) {
-            std::fflush(dev_status_csv_file);
-            fclose(dev_status_csv_file);
-            dev_status_csv_file = nullptr;
-        }
-
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Waiting for device reconnection...");
+        RCLCPP_INFO(rclcpp::get_logger("device_cb"), "Waiting for device reconnection...");
     }
+}
+
+static void ProcessDeviceEvents() {
+    static std::optional<odin_ros_driver::DeviceEvent> retryEvent;
+    static std::chrono::steady_clock::time_point retryAt;
+    auto event = deviceLifecycle.TakeLatest();
+    if (event) {
+        retryEvent.reset();
+        // Stop the extra TF timer even while a map transfer owns the SDK lock.
+        StopDeviceWorkers();
+    }
+    if (!event && retryEvent && std::chrono::steady_clock::now() >= retryAt) {
+        event = retryEvent;
+        retryEvent.reset();
+    }
+    if (!event || signalRequested || g_shutdown_requested || !deviceLifecycle.IsCurrent(event->generation)) return;
+    std::unique_lock<std::mutex> deviceLock(device_mutex, std::try_to_lock);
+    if (!deviceLock.owns_lock()) {
+        retryEvent = event;
+        retryAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        return;
+    }
+    try {
+        if (deviceLifecycle.IsCurrent(event->generation)) HandleDeviceEvent(*event);
+    } catch (const std::exception& error) {
+        RCLCPP_ERROR(rclcpp::get_logger("device_cb"), "Device initialization failed: %s", error.what());
+    }
+    if (event->attach && !deviceConnected && deviceLifecycle.IsCurrent(event->generation)) {
+        StopDeviceWorkers();
+        retryEvent = event;
+        retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
+}
+
+// Keep the lock through the SDK call without blocking ROS on a map transfer.
+template<typename Response>
+static std::unique_lock<std::mutex> TryLockDevice(Response& response) {
+    std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
+    if (lock && deviceConnected && !signalRequested && !g_shutdown_requested) return lock;
+    response.success = false;
+    response.rc = lock ? -100 : -2;
+    return {};
 }
 
 int main(int argc, char *argv[])
 {
-    rclcpp::init(argc, argv);
+    rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
     auto node = std::make_shared<rclcpp::Node>("lydros_node");
     g_ros_object = std::make_shared<MultiSensorPublisher>(node);
 
@@ -1697,25 +1657,20 @@ int main(int argc, char *argv[])
     //   set_awb.rgain         : 0.1     .. 4.0
     //   set_awb.bgain         : 0.1     .. 4.0
     //
-    // Response rc convention (all 4 services):
+    // Response rc convention:
     //   0      success                          (success = true)
     //   400..  device-side error, see lidar_ae_error_e
     //   -100   driver has not opened the device yet
     //   <0     other SDK-side error (USB / timeout / malformed reply)
     //
-    // Concurrency: the underlying SDK calls are serialised by an
-    // internal mutex shared with other control commands, so no extra
-    // locking is required here.
+    // Return -2 while a background map transfer owns the device.
     // -----------------------------------------------------------------
     auto srv_get_ae = node->create_service<odin_ros_driver::srv::GetAe>(
         "/odin1/get_ae",
         [](const std::shared_ptr<odin_ros_driver::srv::GetAe::Request>  /*req*/,
                  std::shared_ptr<odin_ros_driver::srv::GetAe::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
             lidar_ae_info_t info{};
             int rc = lidar_get_ae_info(odinDevice, &info);
             res->rc            = rc;
@@ -1733,11 +1688,8 @@ int main(int argc, char *argv[])
         "/odin1/get_awb",
         [](const std::shared_ptr<odin_ros_driver::srv::GetAwb::Request>  /*req*/,
                  std::shared_ptr<odin_ros_driver::srv::GetAwb::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
             lidar_awb_info_t info{};
             int rc = lidar_get_awb_info(odinDevice, &info);
             res->rc           = rc;
@@ -1755,11 +1707,8 @@ int main(int argc, char *argv[])
         "/odin1/set_ae",
         [](const std::shared_ptr<odin_ros_driver::srv::SetAe::Request>  req,
                  std::shared_ptr<odin_ros_driver::srv::SetAe::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
             lidar_cam_mode_e mode = (req->mode == 1)
                 ? LIDAR_CAM_MODE_MANUAL : LIDAR_CAM_MODE_AUTO;
             int rc = lidar_set_ae_param(odinDevice, mode,
@@ -1768,15 +1717,27 @@ int main(int argc, char *argv[])
             res->success = (rc == 0);
         });
 
+    // AE upper exposure limit. Unlike /odin1/set_ae this does not switch the AE
+    // mode; it only clamps the maximum exposure time the AUTO loop may use
+    // (AE opcode 0x26). Range is validated by the device: below 5.0 ms returns
+    // rc = 403 (parameter out of range).
+    auto srv_set_ae_max_exposure = node->create_service<odin_ros_driver::srv::SetAeMaxExposure>(
+        "/odin1/set_ae_max_exposure",
+        [](const std::shared_ptr<odin_ros_driver::srv::SetAeMaxExposure::Request>  req,
+                 std::shared_ptr<odin_ros_driver::srv::SetAeMaxExposure::Response> res) {
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
+            int rc = lidar_set_ae_max_exposure_time(odinDevice, req->max_exposure_ms);
+            res->rc      = rc;
+            res->success = (rc == 0);
+        });
+
     auto srv_set_awb = node->create_service<odin_ros_driver::srv::SetAwb>(
         "/odin1/set_awb",
         [](const std::shared_ptr<odin_ros_driver::srv::SetAwb::Request>  req,
                  std::shared_ptr<odin_ros_driver::srv::SetAwb::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
             lidar_cam_mode_e mode = (req->mode == 1)
                 ? LIDAR_CAM_MODE_MANUAL : LIDAR_CAM_MODE_AUTO;
             int rc = lidar_set_awb_param(odinDevice, mode,
@@ -1789,11 +1750,8 @@ int main(int argc, char *argv[])
         "/odin1/get_device_logs",
         [](const std::shared_ptr<odin_ros_driver::srv::GetDeviceLogs::Request> req,
            std::shared_ptr<odin_ros_driver::srv::GetDeviceLogs::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
             int rc = lidar_get_logs(odinDevice, req->dest_dir.c_str());
             res->rc = rc;
             res->success = (rc == 0);
@@ -1803,11 +1761,8 @@ int main(int argc, char *argv[])
         "/odin1/save_map",
         [](const std::shared_ptr<odin_ros_driver::srv::SaveMap::Request> req,
            std::shared_ptr<odin_ros_driver::srv::SaveMap::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
 
             int value = req->value;
             if (value != 1) {
@@ -1843,10 +1798,9 @@ int main(int argc, char *argv[])
                         "Map save triggered, will transfer to [%s/%s]",
                         map_dir.c_str(), map_name.c_str());
             g_map_transfer_in_progress.store(true);
-            std::thread([map_dir, map_name]() {
+            StartDeviceTask([map_dir, map_name](device_handle handle) {
                 int rc = lidar_save_map(
-                    odinDevice, map_dir.c_str(), map_name.c_str(), 0);
-                g_map_transfer_in_progress.store(false);
+                    handle, map_dir.c_str(), map_name.c_str(), 0);
                 if (rc == 0) {
                     RCLCPP_INFO(rclcpp::get_logger("map_transfer"),
                                 "Map transfer completed: %s/%s",
@@ -1858,7 +1812,7 @@ int main(int argc, char *argv[])
                     RCLCPP_WARN(rclcpp::get_logger("map_transfer"),
                                 "Map transfer failed, error code: %d", rc);
                 }
-            }).detach();
+            });
 
             res->rc = 0;
             res->success = true;
@@ -1868,11 +1822,8 @@ int main(int argc, char *argv[])
         "/odin1/reset_algo",
         [](const std::shared_ptr<odin_ros_driver::srv::ResetAlgo::Request> req,
            std::shared_ptr<odin_ros_driver::srv::ResetAlgo::Response> res) {
-            if (odinDevice == nullptr) {
-                res->success = false;
-                res->rc = -100;
-                return;
-            }
+            auto deviceLock = TryLockDevice(*res);
+            if (!deviceLock) return;
             int value = req->value;
             int rc = lidar_set_custom_parameter(
                 odinDevice, "algo_reset", &value, sizeof(int));
@@ -1882,7 +1833,7 @@ int main(int argc, char *argv[])
 
     RCLCPP_INFO(node->get_logger(),
         "Services ready: "
-        "/odin1/get_ae /odin1/get_awb /odin1/set_ae /odin1/set_awb; "
+        "/odin1/get_ae /odin1/get_awb /odin1/set_ae /odin1/set_ae_max_exposure /odin1/set_awb; "
         "/odin1/get_device_logs /odin1/save_map /odin1/reset_algo");
 
     // Register signal handlers for Ctrl+C
@@ -1890,10 +1841,8 @@ int main(int argc, char *argv[])
     signal(SIGTERM, signal_handler);
 
     try {
-        std::string package_path = get_package_source_directory();
-        std::cout << "package_path: " << package_path << std::endl;
-        std::string config_dir = package_path + "/config";
-        std::string config_file = config_dir + "/control_command.yaml";
+        const auto config_file = node->declare_parameter<std::string>(
+            "config_file", odin_ros_driver::DefaultConfigFile());
 
         // Initialize command file path to /tmp/odin_command.txt
         g_command_file_path = "/tmp/odin_command.txt";
@@ -1903,6 +1852,7 @@ int main(int argc, char *argv[])
         g_parser = std::make_shared<odin_ros_driver::YamlParser>(config_file);
         if (!g_parser->loadConfig()) {
                 RCLCPP_ERROR(node->get_logger(), "Failed to load config file: %s", config_file.c_str());
+            ShutdownDriver();
             return -1;
         }
 
@@ -1929,6 +1879,7 @@ int main(int argc, char *argv[])
         g_rgb_width     = get_key_value("rgb_width", 1600);
         g_rgb_height    = get_key_value("rgb_height", 1296);
         g_rgb_fps       = get_key_value("rgb_fps", 100);
+        g_ae_max_exposure_time = g_parser->getAeMaxExposureTime();
         g_sendodom      = get_key_value("sendodom", 1);
         g_send_odom_baselink_tf = get_key_value("send_odom_baselink_tf", 0);
         g_tf_extra_publish_rate = get_key_value("tf_extra_publish_rate", 0);
@@ -1952,7 +1903,6 @@ int main(int argc, char *argv[])
         }
 
         g_rosNodeControlImpl.setTfExtraPublishRate(g_tf_extra_publish_rate);
-        g_ros_object->startTfExtraPublishTimer();
 
         auto get_key_str_value = [&](const std::string& key, const std::string& default_value) -> std::string {
             auto it = keys_w_str_val.find(key);
@@ -2020,8 +1970,17 @@ int main(int argc, char *argv[])
 
         if (lidar_system_init(lidar_device_callback)) {
                 RCLCPP_ERROR(node->get_logger(), "Lidar system init failed");
+            ShutdownDriver();
             return -1;
         }
+
+        sdkInitialized = true;
+
+        // Re-arm SIGINT/SIGTERM handlers: lidar_system_init() installs the
+        // SDK's internal crash handler which overrides our handlers above and
+        // prints a backtrace on Ctrl+C / kill, confusing users.
+        signal(SIGINT, signal_handler);
+        signal(SIGTERM, signal_handler);
         
         // Configure SDK IMU smooth sending AFTER lidar_system_init
         // SDK now defaults to disabled, only enable if configured
@@ -2034,54 +1993,21 @@ int main(int argc, char *argv[])
         }
         
 
-        bool usbPresent = false;
-        bool usbVersionChecked = false; 
-        while (!deviceConnected) {
-            if (!rclcpp::ok()) {
-                break;
-            }
-
-            usbPresent = isUsbDevicePresent(TARGET_VENDOR, TARGET_PRODUCT); 
-            if (usbPresent) { 
-                if (!usbVersionChecked) {
-                    usbVersionChecked = true;
-                    
-                    if (!isUsb3OrHigher(TARGET_VENDOR, TARGET_PRODUCT)) {
-                            RCLCPP_FATAL(node->get_logger(), 
-                                        "Device connected to USB 2.0 port. This device requires USB 3.0 or higher. Exiting program.Please use USB 3.0 and restart the device.");
-                        
-                        lidar_system_deinit();
-                        return 1;
-                    }
-                }
-            }
-            
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
-    } catch (const std::exception& e) {
-                RCLCPP_ERROR(node->get_logger(), "Exception: %s", e.what());
-                lidar_system_deinit();
-                return -1;
-    }
-
-    if (!deviceConnected) {
-        if (g_ros_object) {
-            g_ros_object->stopTfExtraPublishTimer();
-            g_ros_object.reset();   // destroys all publishers/subscribers
-        }
-        node.reset();              // destroy the node first
-        rclcpp::shutdown();
+    } catch (const std::exception& error) {
+        RCLCPP_ERROR(node->get_logger(), "Driver initialization failed: %s", error.what());
+        ShutdownDriver();
         return 1;
     }
 
     bool disconnect_msg_printed = false;
-        // Create 10Hz Rate object
-        rclcpp::Rate rate(10);
+    try {
+        rclcpp::WallRate rate(10);
         
-        while (rclcpp::ok()) {
+        while (rclcpp::ok() && !signalRequested && !g_shutdown_requested) {
+            ProcessDeviceEvents();
             rclcpp::spin_some(node);
             // Check device disconnection status
-            if (deviceDisconnected.load()) {
+            if (!deviceConnected.load()) {
                 if (!disconnect_msg_printed) {
                     RCLCPP_INFO(node->get_logger(), "Device disconnected, waiting for reconnection...");
                     disconnect_msg_printed = true;
@@ -2094,7 +2020,14 @@ int main(int argc, char *argv[])
             
             // Data processing when device is connected
             if (g_sendcloudrender) {
-                g_ros_object->try_process_pair();  
+                std::shared_lock<std::shared_mutex> publishLock(publishMutex);
+                if (deviceConnected) {
+                    try {
+                        g_ros_object->try_process_pair();
+                    } catch (const std::exception& error) {
+                        ReportPublishFailure(LIDAR_DT_RAW_DTOF, error);
+                    }
+                }
             }
             
             // Check for command file
@@ -2107,52 +2040,12 @@ int main(int argc, char *argv[])
             // Wait 0.1 seconds
             rate.sleep();
         }
-
-        if (g_ros_object) {
-            g_ros_object->stopTfExtraPublishTimer();
-        }
-        rclcpp::shutdown();
-
-    // Cleanup on normal program exit
-    if (odinDevice) {
-        // Convert calib.yaml to cam_in_ex.txt at program end
-        if (g_ros_object) {
-            const std::filesystem::path out_path = g_ros_object->get_root_dir() / "image" / "cam_in_ex.txt";
-            (void)convert_calib_to_cam_in_ex(calib_file_, out_path);
-        }
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "pose_index: %d", g_ros_object->get_pose_index());
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "cloud_index: %d", g_ros_object->get_cloud_index());
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), "image_index: %d", g_ros_object->get_image_index());
-        // Perform cleanup on normal exit
-        // if(lidar_stop_stream(odinDevice, LIDAR_MODE_SLAM))
-        // {
-        //     RCLCPP_INFO(rclcpp::get_logger("device_cb"), "lidar_stop_stream failed");
-        // }
-        
-        if(lidar_unregister_stream_callback(odinDevice))
-        {
-                RCLCPP_INFO(rclcpp::get_logger("device_cb"), "lidar_unregister_stream_callback failed");
-        }
-        // lidar_close_device(odinDevice);
-        // lidar_destory_device(odinDevice);
-
-        if (dev_status_csv_file) {
-            std::fflush(dev_status_csv_file);
-            fclose(dev_status_csv_file);
-            dev_status_csv_file = nullptr;
-        }
+    } catch (const std::exception& error) {
+        RCLCPP_ERROR(node->get_logger(), "Driver processing failed: %s", error.what());
+        g_shutdown_requested = true;
     }
-    
-    // Stop custom parameter monitoring thread on exit
-    g_param_monitor_running = false;
-    if (g_param_monitor_thread.joinable()) {
-        g_param_monitor_thread.join();
-    }
+    const int status = g_shutdown_requested ? 1 : 0;
+    ShutdownDriver();
 
-    
-    // lidar_system_deinit();
-
-
-
-    return 0;
+    return status;
 }

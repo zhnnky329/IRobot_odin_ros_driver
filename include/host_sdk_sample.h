@@ -291,6 +291,15 @@ public:
     using PointCloud2Msg = sensor_msgs::msg::PointCloud2;
     using ImageConstPtr = ImageMsg::ConstSharedPtr;
     using PointCloud2ConstPtr = PointCloud2Msg::ConstSharedPtr;
+void ClearPendingData() {
+    std::scoped_lock lock(rgb_queue_mutex_, pcd_queue_mutex_, tf_cache_mutex_, extrinsics_mutex_);
+    rgb_image_queue_.clear();
+    pcd_queue_.clear();
+    cached_tf_.last_published_sec = 0.0;
+    has_cached_tf_ = false;
+    has_cached_extrinsics_ = false;
+}
+
 void try_process_pair() {
     // Record queue status
     size_t rgb_size, pcd_size;
@@ -1363,6 +1372,7 @@ void publishRgb(capture_Image_List_t *stream) {
                     continue;
                 }
 
+                try {
                 geometry_msgs::msg::TransformStamped tf_odom_imu;
                 int32_t stamp_sec = 0;
                 uint32_t stamp_nanosec = 0;
@@ -1421,6 +1431,10 @@ void publishRgb(capture_Image_List_t *stream) {
                     tf_imu_lidar.transform.rotation.z = q_imu_lidar.z();
                     tf_imu_lidar.transform.rotation.w = q_imu_lidar.w();
                     tf_broadcaster->sendTransform(tf_imu_lidar);
+                }
+                } catch (const std::exception& error) {
+                    RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
+                                          "Extra TF publish failed: %s", error.what());
                 }
             }
         });
@@ -1587,7 +1601,7 @@ private:
 
     CameraParams m_camera_params;
     std::unique_ptr<mini_vikit::PolynomialCamera> m_cam;
-    bool m_cam_init_success;
+    bool m_cam_init_success = false;
     bool m_undistort_map_init_success = false;
     cv::Mat m_undistort_map_x;
     cv::Mat m_undistort_map_y;

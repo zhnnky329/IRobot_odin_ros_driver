@@ -71,6 +71,11 @@ public:
     bool applyCustomParameters(device_handle device);
     int getCustomParameterInt(const std::string& param_name, int default_value) const;
 
+    float getAeMaxExposureTime() const {
+        auto it = register_keys_float_val_.find("ae_max_exposure_time");
+        return it == register_keys_float_val_.end() ? 0.0f : static_cast<float>(it->second);
+    }
+
     int getCustomMapMode(int default_value) const {
         auto it = custom_parameters_.find("map_mode");
         if (it != custom_parameters_.end() && it->second.type == DataType::INT_TYPE) {
@@ -101,7 +106,8 @@ private:
 
     // Keys whose YAML value is a floating-point number (not int).
     std::unordered_set<std::string> allowed_key_w_float_val = {
-        "overlay_alpha"
+        "overlay_alpha",
+        "ae_max_exposure_time"
     };
 
     // Whitelist of all recognized integer-valued keys.

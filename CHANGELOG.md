@@ -1,3 +1,9 @@
+0.14.6 IRobot 20261228
+1. Selectively port manifoldsdk/odin_ros_driver a592cf2cc..978bae984 for ROS 2. Update x86_64 and aarch64 SDK archives, keeping the IRobot TF chain.
+2. Serialize reconnects, reject stale callbacks, reset timing and TF caches, validate calibration before replacing it, and join workers on shutdown.
+3. Add optional ae_max_exposure_time (ms) and /odin1/set_ae_max_exposure.
+4. Honor config_file, add rviz:=false and install expanded rosbag2 QoS overrides. Document MID-360 timing and TF integration.
+
 0.14.3 20260903
 1.Fix crash problem
 

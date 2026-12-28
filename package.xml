@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>odin_ros_driver</name>
-  <version>0.14.3</version>
+  <version>0.14.6</version>
   <description>ROS2 driver for Odin sensor</description>
   <maintainer email="oliveiratang@manifoldtech.cn">rlk</maintainer>
   <license>Apache 2.0</license>
@@ -13,6 +13,13 @@
   <depend>std_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>yaml-cpp</depend>
+  <test_depend>ament_cmake_test</test_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rviz2</exec_depend>
   <depend>geometry_msgs</depend>
   <depend>cv_bridge</depend>
   <depend>image_transport</depend>

@@ -133,6 +133,7 @@ set(COMMON_LIBS
         "srv/GetAe.srv"
         "srv/GetAwb.srv"
         "srv/SetAe.srv"
+        "srv/SetAeMaxExposure.srv"
         "srv/SetAwb.srv"
         "srv/GetDeviceLogs.srv"
         "srv/SaveMap.srv"
@@ -154,8 +155,7 @@ set(COMMON_LIBS
         usb-1.0
     )
 
-    # Link the generated AE/AWB srv typesupport into host_sdk_sample so it
-    # can host the 4 debug services.
+    # Link generated service typesupport into the driver.
     rosidl_get_typesupport_target(cpp_typesupport_target
         ${PROJECT_NAME} "rosidl_typesupport_cpp")
     target_link_libraries(host_sdk_sample "${cpp_typesupport_target}")
@@ -208,6 +208,7 @@ set(COMMON_LIBS
     )
     
     ament_target_dependencies(pcd2depth_ros2_node
+        ament_index_cpp
         rclcpp
         sensor_msgs
         std_msgs
@@ -231,6 +232,7 @@ set(COMMON_LIBS
         yaml-cpp
     )
     ament_target_dependencies(cloud_reprojection_ros2_node
+        ament_index_cpp
         rclcpp
         sensor_msgs
         nav_msgs
@@ -284,6 +286,16 @@ set(COMMON_LIBS
         )
     endif()
     
+    install(FILES script/rosbag2_qos.yaml DESTINATION share/${PROJECT_NAME}/script)
+
+    if(BUILD_TESTING)
+        find_package(ament_cmake_test REQUIRED)
+        add_executable(driver_lifecycle_test src/driver_lifecycle_test.cpp)
+        target_link_libraries(driver_lifecycle_test yaml-cpp pthread)
+        ament_add_test(driver_lifecycle COMMAND "$<TARGET_FILE:driver_lifecycle_test>"
+            GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 30)
+    endif()
+
     # Install launch files
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launch")
         install(DIRECTORY launch/
